@@ -340,6 +340,7 @@ async function seedNotificationTemplates() {
     { key: "otp.login", channel: "SMS", body: "Your Abuja Machinery verification code is {{code}}. It expires in {{minutes}} minutes." },
     { key: "supplier.confirm", channel: "WHATSAPP", body: "New booking request {{reference}} for {{machine}}. Reply to confirm or open {{link}}." },
     { key: "booking.confirmed", channel: "WHATSAPP", body: "Booking {{reference}} is confirmed. Dispatch details will follow." },
+    { key: "pdi.scheduled", channel: "WHATSAPP", body: "Pre-delivery inspection for {{reference}} is scheduled for {{scheduledAt}}. Details: {{link}}" },
   ];
   for (const t of templates) {
     await prisma.notificationTemplate.upsert({
@@ -459,8 +460,9 @@ async function seedOrganisationsAndUsers() {
   });
 
   await seedMachines(supplierProfile.id, city.id, adminUser.id);
+  await seedOperatorsLowbedsAndTechnicians(supplierProfile.id, city.id, adminUser.id);
 
-  return { adminUser, platformOrg, contractorOrg, supplierOrg };
+  return { adminUser, platformOrg, contractorOrg, supplierOrg, supplierProfile };
 }
 
 async function ensureRoleAssignment(userId: string, organisationId: string | null, role: "SUPER_ADMIN" | "COMPANY_ADMIN" | "CUSTOMER" | "MACHINE_OWNER") {
@@ -547,6 +549,105 @@ async function seedMachines(supplierProfileId: string, cityId: string, adminUser
       effectiveFrom: new Date(),
       createdById: adminUserId,
     },
+  });
+}
+
+async function seedOperatorsLowbedsAndTechnicians(
+  supplierProfileId: string,
+  cityId: string,
+  adminUserId: string,
+) {
+  const excavator = await prisma.machineCategory.findUniqueOrThrow({ where: { code: "EXCAVATOR" } });
+  const class20 = await prisma.machineClass.findFirstOrThrow({
+    where: { categoryId: excavator.id, code: "20T" },
+  });
+  const idu = await prisma.serviceArea.findFirstOrThrow({ where: { cityId, code: "IDU" } });
+
+  // Owner-mandated operator locked to the supplier's CAT 320 (brief §3).
+  const operator = await prisma.operatorProfile.upsert({
+    where: { id: "operator_demo_cat320" },
+    update: { status: "VERIFIED", ownerLockedBySupplierId: supplierProfileId },
+    create: {
+      id: "operator_demo_cat320",
+      supplierProfileId,
+      ownerLockedBySupplierId: supplierProfileId,
+      fullName: "Musa Ibrahim",
+      phoneE164: "+2348000000010",
+      status: "VERIFIED",
+      primaryCityId: cityId,
+    },
+  });
+  await prisma.operatorRate.upsert({
+    where: { id: "rate_operator_demo_cat320" },
+    update: {},
+    create: {
+      id: "rate_operator_demo_cat320",
+      operatorProfileId: operator.id,
+      currencyCode: "NGN",
+      dailyRateMinor: 3000000n, // ₦30,000/day
+      effectiveFrom: new Date(),
+      createdById: adminUserId,
+    },
+  });
+  await prisma.operatorMachineClass.upsert({
+    where: { operatorProfileId_classId: { operatorProfileId: operator.id, classId: class20.id } },
+    update: {},
+    create: { operatorProfileId: operator.id, classId: class20.id },
+  });
+  await prisma.operatorServiceArea.upsert({
+    where: { operatorProfileId_serviceAreaId: { operatorProfileId: operator.id, serviceAreaId: idu.id } },
+    update: {},
+    create: { operatorProfileId: operator.id, serviceAreaId: idu.id },
+  });
+
+  // Lowbed vehicle + corridor rate (brief §4.2). The configurator resolves the
+  // city-wide card (lowbedVehicleId = null) unless a specific vehicle is chosen.
+  await prisma.lowbedVehicle.upsert({
+    where: { plateNumber: "ABJ-123-XA" },
+    update: { status: "VERIFIED" },
+    create: {
+      id: "lowbed_demo_01",
+      supplierProfileId,
+      plateNumber: "ABJ-123-XA",
+      payloadTons: 40,
+      status: "VERIFIED",
+      primaryCityId: cityId,
+    },
+  });
+  await prisma.lowbedRateCard.upsert({
+    where: { id: "rate_lowbed_abuja_city" },
+    update: {},
+    create: {
+      id: "rate_lowbed_abuja_city",
+      cityId,
+      lowbedVehicleId: null,
+      currencyCode: "NGN",
+      baseMinor: 50000000n, // ₦500,000 round-trip base
+      perKmMinor: 0n,
+      perTonMinor: 500000n, // ₦5,000 per ton
+      effectiveFrom: new Date(),
+      createdById: adminUserId,
+    },
+  });
+
+  // PDI technician (brief §4.2) — required for PDI-enabled quotes.
+  const technician = await prisma.technicianProfile.upsert({
+    where: { id: "technician_demo_01" },
+    update: { status: "VERIFIED" },
+    create: {
+      id: "technician_demo_01",
+      supplierProfileId,
+      fullName: "Grace Okoro",
+      phoneE164: "+2348000000011",
+      status: "VERIFIED",
+      primaryCityId: cityId,
+      pdiFeeMinor: 3500000n,
+    },
+  });
+  await prisma.technicianServiceArea.upsert({
+    where: { technicianProfileId_serviceAreaId: { technicianProfileId: technician.id, serviceAreaId: idu.id } },
+    update: {},
+    create: { technicianProfileId: technician.id, serviceAreaId: idu.id },
   });
 }
 

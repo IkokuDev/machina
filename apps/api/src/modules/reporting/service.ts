@@ -1,0 +1,263 @@
+import type { FastifyInstance } from "fastify";
+import type { Prisma as DbPrisma } from "@abuja/db";
+
+/**
+ * Reporting & dashboards (Phase 7). Every number here is derived from booking
+ * and ledger records — nothing is cached or estimated — so finance and
+ * operations can trace each figure back to its source (brief §7 goal).
+ */
+
+export interface ReportRange {
+  from?: Date;
+  to?: Date;
+}
+
+const ACTIVE_REVENUE_STATUSES = [
+  "PAID",
+  "PDI_PENDING",
+  "DISPATCH_READY",
+  "IN_TRANSIT",
+  "DELIVERED",
+  "ACTIVE",
+  "COMPLETION_PENDING",
+  "COMPLETED",
+] as const;
+
+function rangeWhere(range: ReportRange) {
+  if (!range.from && !range.to) return undefined;
+  return {
+    ...(range.from ? { gte: range.from } : {}),
+    ...(range.to ? { lte: range.to } : {}),
+  };
+}
+
+/** Fulfilment: where bookings are in their lifecycle and how healthy the flow is. */
+export async function fulfilmentDashboard(app: FastifyInstance, range: ReportRange) {
+  const createdAt = rangeWhere(range);
+  const [byStatus, total, overdueMilestones, pdiOrders] = await Promise.all([
+    app.prisma.booking.groupBy({
+      by: ["status"],
+      _count: { _all: true },
+      where: { ...(createdAt ? { createdAt } : {}) },
+    }),
+    app.prisma.booking.count({ where: createdAt ? { createdAt } : undefined }),
+    app.prisma.bookingMilestone.count({
+      where: { status: { in: ["PENDING", "IN_PROGRESS"] }, dueAt: { lt: new Date() } },
+    }),
+    app.prisma.pDIOrder.findMany({ select: { status: true } }),
+  ]);
+
+  const completed = byStatus.find((s) => s.status === "COMPLETED")?._count._all ?? 0;
+  const cancelled = byStatus.find((s) => s.status === "CANCELLED")?._count._all ?? 0;
+  const pdiPassed = pdiOrders.filter((o) => o.status === "PASSED").length;
+  const pdiFailed = pdiOrders.filter((o) => o.status === "FAILED").length;
+  const pdiTotal = pdiPassed + pdiFailed;
+
+  return {
+    totalBookings: total,
+    byStatus: Object.fromEntries(byStatus.map((s) => [s.status, s._count._all])),
+    completionRatePct: total > 0 ? round((completed / total) * 100) : 0,
+    cancellationRatePct: total > 0 ? round((cancelled / total) * 100) : 0,
+    overdueMilestones,
+    pdiPassRatePct: pdiTotal > 0 ? round((pdiPassed / pdiTotal) * 100) : null,
+  };
+}
+
+/** Finance: GMV, take rate, escrow position, payouts and refunds. */
+export async function financeDashboard(app: FastifyInstance, range: ReportRange) {
+  const paidAt = rangeWhere(range);
+  const revenueWhere: DbPrisma.BookingWhereInput = {
+    status: { in: [...ACTIVE_REVENUE_STATUSES] },
+    ...(paidAt ? { paidAt } : {}),
+  };
+
+  const [gmv, platformFees, ledgers, payouts, refunds] = await Promise.all([
+    app.prisma.booking.aggregate({ where: revenueWhere, _sum: { customerTotalMinor: true }, _count: { _all: true } }),
+    app.prisma.booking.aggregate({ where: revenueWhere, _sum: { platformFeeMinor: true } }),
+    app.prisma.escrowLedgerEntry.groupBy({
+      by: ["direction"],
+      _sum: { amountMinor: true },
+      where: paidAt ? { occurredAt: paidAt } : undefined,
+    }),
+    app.prisma.payout.groupBy({ by: ["status"], _sum: { amountMinor: true }, _count: { _all: true } }),
+    app.prisma.refund.groupBy({ by: ["status"], _sum: { amountMinor: true }, _count: { _all: true } }),
+  ]);
+
+  const credits = ledgers.find((l) => l.direction === "CREDIT")?._sum.amountMinor ?? 0n;
+  const debits = ledgers.find((l) => l.direction === "DEBIT")?._sum.amountMinor ?? 0n;
+  const gmvMinor = gmv._sum.customerTotalMinor ?? 0n;
+  const takeMinor = platformFees._sum.platformFeeMinor ?? 0n;
+
+  return {
+    bookingCount: gmv._count._all,
+    gmvMinor,
+    platformTakeMinor: takeMinor,
+    netTakeRatePct: gmvMinor > 0n ? round(Number((takeMinor * 10000n) / gmvMinor) / 100) : 0,
+    escrow: {
+      creditedMinor: credits,
+      releasedMinor: debits,
+      heldMinor: credits - debits,
+    },
+    payouts: payouts.map((p) => ({ status: p.status, count: p._count._all, amountMinor: p._sum.amountMinor ?? 0n })),
+    refunds: refunds.map((r) => ({ status: r.status, count: r._count._all, amountMinor: r._sum.amountMinor ?? 0n })),
+  };
+}
+
+/** Operations: live field activity — check-ins, breakdowns and open disputes. */
+export async function operationsDashboard(app: FastifyInstance, range: ReportRange) {
+  const occurredOn = rangeWhere(range);
+  const [checkIns, incidents, disputes, pdiPending] = await Promise.all([
+    app.prisma.dailyCheckIn.groupBy({
+      by: ["status"],
+      _count: { _all: true },
+      where: occurredOn ? { occurredOn } : undefined,
+    }),
+    app.prisma.breakdownIncident.groupBy({ by: ["status"], _count: { _all: true } }),
+    app.prisma.disputeCase.groupBy({ by: ["status"], _count: { _all: true } }),
+    app.prisma.pDIOrder.count({ where: { status: { in: ["SCHEDULED", "IN_PROGRESS"] } } }),
+  ]);
+
+  return {
+    checkIns: Object.fromEntries(checkIns.map((c) => [c.status, c._count._all])),
+    incidents: Object.fromEntries(incidents.map((i) => [i.status, i._count._all])),
+    disputes: Object.fromEntries(disputes.map((d) => [d.status, d._count._all])),
+    pdiPending,
+  };
+}
+
+/** Per-supplier reliability scorecard. */
+export async function supplierScorecards(app: FastifyInstance, range: ReportRange) {
+  const createdAt = rangeWhere(range);
+  const bookings = await app.prisma.booking.findMany({
+    where: createdAt ? { createdAt } : undefined,
+    select: {
+      status: true,
+      customerTotalMinor: true,
+      machine: { select: { supplierProfileId: true } },
+      disputes: { select: { id: true } },
+      incidents: { select: { id: true } },
+    },
+  });
+  const suppliers = await app.prisma.supplierProfile.findMany({
+    select: { id: true, displayName: true, type: true, status: true },
+  });
+  const nameById = new Map(suppliers.map((s) => [s.id, s]));
+
+  const acc = new Map<
+    string,
+    { bookings: number; completed: number; cancelled: number; gmvMinor: bigint; disputes: number; incidents: number }
+  >();
+  for (const b of bookings) {
+    const id = b.machine.supplierProfileId;
+    const row = acc.get(id) ?? { bookings: 0, completed: 0, cancelled: 0, gmvMinor: 0n, disputes: 0, incidents: 0 };
+    row.bookings += 1;
+    if (b.status === "COMPLETED") row.completed += 1;
+    if (b.status === "CANCELLED" || b.status === "DECLINED") row.cancelled += 1;
+    row.gmvMinor += b.customerTotalMinor;
+    row.disputes += b.disputes.length;
+    row.incidents += b.incidents.length;
+    acc.set(id, row);
+  }
+
+  return [...acc.entries()]
+    .map(([id, row]) => {
+      const supplier = nameById.get(id);
+      return {
+        supplierProfileId: id,
+        displayName: supplier?.displayName ?? "Unknown supplier",
+        type: supplier?.type ?? null,
+        verificationStatus: supplier?.status ?? null,
+        bookings: row.bookings,
+        completed: row.completed,
+        cancelled: row.cancelled,
+        completionRatePct: row.bookings > 0 ? round((row.completed / row.bookings) * 100) : 0,
+        cancellationRatePct: row.bookings > 0 ? round((row.cancelled / row.bookings) * 100) : 0,
+        gmvMinor: row.gmvMinor,
+        disputes: row.disputes,
+        incidents: row.incidents,
+      };
+    })
+    .sort((a, b) => b.bookings - a.bookings);
+}
+
+/**
+ * Reconciliation: every booking's ledger position plus a summary by entry type.
+ * A booking with a negative escrow balance (released more than held) is flagged.
+ */
+export async function reconciliationReport(app: FastifyInstance, range: ReportRange) {
+  const occurredAt = rangeWhere(range);
+  const [byBooking, byType] = await Promise.all([
+    app.prisma.escrowLedgerEntry.groupBy({
+      by: ["bookingId", "direction"],
+      _sum: { amountMinor: true },
+      where: occurredAt ? { occurredAt } : undefined,
+    }),
+    app.prisma.escrowLedgerEntry.groupBy({
+      by: ["entryType"],
+      _sum: { amountMinor: true },
+      _count: { _all: true },
+      where: occurredAt ? { occurredAt } : undefined,
+    }),
+  ]);
+
+  const positions = new Map<string, { credits: bigint; debits: bigint }>();
+  for (const row of byBooking) {
+    if (!row.bookingId) continue;
+    const pos = positions.get(row.bookingId) ?? { credits: 0n, debits: 0n };
+    if (row.direction === "CREDIT") pos.credits += row._sum.amountMinor ?? 0n;
+    else pos.debits += row._sum.amountMinor ?? 0n;
+    positions.set(row.bookingId, pos);
+  }
+
+  const bookingIds = [...positions.keys()];
+  const bookings = await app.prisma.booking.findMany({
+    where: { id: { in: bookingIds } },
+    select: { id: true, reference: true, status: true, customerTotalMinor: true, currencyCode: true },
+  });
+  const bookingById = new Map(bookings.map((b) => [b.id, b]));
+
+  const lines = [...positions.entries()].map(([bookingId, pos]) => {
+    const booking = bookingById.get(bookingId);
+    const held = pos.credits - pos.debits;
+    return {
+      bookingId,
+      reference: booking?.reference ?? null,
+      status: booking?.status ?? null,
+      currencyCode: booking?.currencyCode ?? "NGN",
+      chargedMinor: pos.credits,
+      releasedMinor: pos.debits,
+      escrowBalanceMinor: held,
+      discrepancy: held < 0n,
+    };
+  });
+
+  const creditedMinor = lines.reduce((acc, l) => acc + l.chargedMinor, 0n);
+  const releasedMinor = lines.reduce((acc, l) => acc + l.releasedMinor, 0n);
+
+  return {
+    totals: {
+      creditedMinor,
+      releasedMinor,
+      escrowBalanceMinor: creditedMinor - releasedMinor,
+      flaggedBookings: lines.filter((l) => l.discrepancy).length,
+    },
+    byEntryType: byType.map((t) => ({ entryType: t.entryType, count: t._count._all, amountMinor: t._sum.amountMinor ?? 0n })),
+    bookings: lines,
+  };
+}
+
+function round(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/** Minimal RFC 4180 CSV serialisation for report exports. */
+export function toCsv(rows: Record<string, unknown>[]): string {
+  const first = rows[0];
+  if (!first) return "";
+  const headers = Object.keys(first);
+  const escape = (v: unknown) => {
+    const s = v === null || v === undefined ? "" : String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return [headers.join(","), ...rows.map((r) => headers.map((h) => escape(r[h])).join(","))].join("\n");
+}

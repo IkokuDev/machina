@@ -10,9 +10,15 @@ const envSchema = z.object({
   API_HOST: z.string().default("0.0.0.0"),
   API_PORT: z.coerce.number().int().positive().default(4000),
   API_PUBLIC_URL: z.string().url().default("http://localhost:4000"),
+  WEB_PUBLIC_URL: z.string().url().default("http://localhost:3000"),
   CORS_ORIGINS: z.string().default("http://localhost:3000"),
 
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
+
+  // Local object-store stand-in for uploaded photos & KYC documents. In
+  // staging/production this is replaced by an S3-compatible bucket.
+  UPLOADS_DIR: z.string().default("./uploads"),
+  MAX_UPLOAD_BYTES: z.coerce.number().int().positive().default(8 * 1024 * 1024),
 
   JWT_SECRET: z.string().min(16, "JWT_SECRET must be at least 16 characters"),
   JWT_EXPIRES_IN: z.string().default("12h"),

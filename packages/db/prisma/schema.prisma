@@ -296,6 +296,7 @@ model SupplierProfile {
   operatorProfiles OperatorProfile[]
   lowbedVehicles   LowbedVehicle[]
   technicianProfiles TechnicianProfile[]
+  payouts          Payout[]
 
   @@index([status])
   @@map("supplier_profile")
@@ -420,6 +421,8 @@ model Machine {
   minRentalDays      Int                  @default(1)
   primaryCityId      String?
   currentServiceAreaId String?
+  // The flatbed/lowbed the owner nominate to mobilise this machine (optional).
+  preferredLowbedVehicleId String?
   publishedAt        DateTime?
   createdAt          DateTime             @default(now())
   updatedAt          DateTime             @updatedAt
@@ -427,11 +430,14 @@ model Machine {
   supplierProfile    SupplierProfile      @relation(fields: [supplierProfileId], references: [id])
   category           MachineCategory      @relation(fields: [categoryId], references: [id])
   class              MachineClass         @relation(fields: [classId], references: [id])
+  preferredLowbedVehicle LowbedVehicle?   @relation("MachinePreferredLowbed", fields: [preferredLowbedVehicleId], references: [id])
   attachments        MachineAttachment[]
   specValues         MachineSpecValue[]
   photos             MachinePhoto[]
   rateCards          MachineRateCard[]
   availabilityBlocks MachineAvailabilityBlock[]
+  holds              AvailabilityHold[]
+  bookings           Booking[]
 
   @@index([status, primaryCityId])
   @@index([categoryId, classId])
@@ -536,6 +542,8 @@ model OperatorProfile {
   serviceAreas    OperatorServiceArea[]
   competencies    OperatorMachineClass[]
   rates           OperatorRate[]
+  holds           AvailabilityHold[]
+  bookings        Booking[]
 
   @@index([status])
   @@map("operator_profile")
@@ -610,6 +618,9 @@ model LowbedVehicle {
   supplierProfile SupplierProfile          @relation(fields: [supplierProfileId], references: [id])
   availability    LowbedAvailabilityBlock[]
   rates           LowbedRateCard[]
+  holds           AvailabilityHold[]
+  bookings        Booking[]
+  preferredForMachines Machine[]          @relation("MachinePreferredLowbed")
 
   @@map("lowbed_vehicle")
 }
@@ -664,6 +675,9 @@ model TechnicianProfile {
 
   supplierProfile SupplierProfile?        @relation(fields: [supplierProfileId], references: [id])
   serviceAreas    TechnicianServiceArea[]
+  holds           AvailabilityHold[]
+  bookings        Booking[]
+  pdiOrders       PDIOrder[]
 
   @@map("technician_profile")
 }
@@ -866,6 +880,471 @@ model Asset {
 }
 
 // ===========================================================================
+// Quote session & line items (brief §5.1)
+// ===========================================================================
+
+/// A stateful, session-persistent five-step configurator run. Prices are
+/// recomputed on every read from the bound policy set, and the exact policy
+/// version is stamped so a quote can always be explained after rules change.
+model QuoteSession {
+  id                String      @id @default(cuid())
+  customerUserId    String
+  customerOrgId     String?
+  cityId            String
+  status            QuoteStatus @default(DRAFT)
+  currentStep       Int         @default(1)
+
+  // Step 1 — Base
+  serviceAreaId     String?
+  corridorId        String?
+  siteLocationId    String?
+  siteAddress       String?
+  machineCategoryId String?
+  machineClassId    String?
+  attachmentTypeIds Json?
+  machineId         String?
+
+  // Step 2 — Operator
+  operatorSource    OperatorSource?
+  operatorProfileId String?
+  customerOperatorJson Json?
+
+  // Step 3 — Schedule & fuel
+  startAt           DateTime?
+  endAt             DateTime?
+  rentalDays        Int?
+  fuelMode          FuelMode?
+
+  // Step 4 — Add-ons
+  includeLowbed     Boolean     @default(false)
+  lowbedVehicleId   String?
+  includePdi        Boolean     @default(false)
+  technicianProfileId String?
+
+  // Step 5 — Checkout
+  policySetId       String?
+  policyVersion     String?
+  estimatorJson     Json?
+  expiryAt          DateTime?
+  notes             String?
+
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  lineItems QuoteLineItem[]
+
+  @@index([customerUserId, status])
+  @@index([cityId, status])
+  @@map("quote_session")
+}
+
+model QuoteLineItem {
+  id              String   @id @default(cuid())
+  quoteSessionId  String
+  code            String // MACHINE_RENTAL | OPERATOR_FEE | FUEL | LOWBED | PDI | CUSTOMER_FEE | ...
+  label           String
+  quantity        Decimal  @db.Decimal(12, 4) @default(1)
+  unitAmountMinor BigInt
+  amountMinor     BigInt
+  metaJson        Json?
+  sortOrder       Int      @default(0)
+
+  quoteSession QuoteSession @relation(fields: [quoteSessionId], references: [id], onDelete: Cascade)
+
+  @@index([quoteSessionId])
+  @@map("quote_line_item")
+}
+
+// ===========================================================================
+// Availability holds (brief §5.2)
+// ===========================================================================
+
+/// A short-lived reservation across the resources a booking needs. Creating a
+/// hold is the only way inventory is reserved; releasing or expiring it is the
+/// only way it is returned. Overlap is checked against both blocks and holds.
+model AvailabilityHold {
+  id                 String     @id @default(cuid())
+  cityId             String
+  quoteSessionId     String?    @unique
+  bookingId          String?    @unique
+  machineId          String
+  operatorProfileId  String?
+  lowbedVehicleId    String?
+  technicianProfileId String?
+  startAt            DateTime
+  endAt              DateTime
+  status             HoldStatus @default(ACTIVE)
+  expiresAt          DateTime
+  reason             String?
+  createdById        String?
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+
+  machine           Machine           @relation(fields: [machineId], references: [id])
+  operatorProfile   OperatorProfile?  @relation(fields: [operatorProfileId], references: [id])
+  lowbedVehicle     LowbedVehicle?    @relation(fields: [lowbedVehicleId], references: [id])
+  technicianProfile TechnicianProfile? @relation(fields: [technicianProfileId], references: [id])
+
+  @@index([machineId, startAt, endAt])
+  @@index([status, expiresAt])
+  @@map("availability_hold")
+}
+
+// ===========================================================================
+// Bookings, participants & milestones (brief §5.3, §5.4, §5.6)
+// ===========================================================================
+
+model Booking {
+  id                 String        @id @default(cuid())
+  reference          String        @unique
+  customerUserId     String
+  customerOrgId      String?
+  cityId             String
+  quoteSessionId     String?
+  serviceAreaId      String?
+  siteLocationId     String?
+  siteAddress        String?
+
+  machineId          String
+  operatorSource     OperatorSource @default(PLATFORM)
+  operatorProfileId  String?
+  customerOperatorJson Json?
+  lowbedVehicleId    String?
+  technicianProfileId String?
+
+  startAt            DateTime
+  endAt              DateTime
+  rentalDays         Int
+  fuelMode           FuelMode
+  status             BookingStatus @default(PENDING_CONFIRMATION)
+
+  currencyCode       String
+  policySetId        String?
+  policyVersion      String?
+  pricingSnapshotJson Json
+  subtotalMinor      BigInt
+  customerTotalMinor BigInt
+  depositMinor       BigInt        @default(0)
+  platformFeeMinor   BigInt        @default(0)
+  supplierPayoutMinor BigInt       @default(0)
+  cancellationPolicyJson Json?
+
+  confirmedAt        DateTime?
+  paidAt             DateTime?
+  dispatchedAt       DateTime?
+  activatedAt        DateTime?
+  completedAt        DateTime?
+  cancelledAt        DateTime?
+  cancelReason       String?
+
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  machine           Machine            @relation(fields: [machineId], references: [id])
+  operatorProfile   OperatorProfile?    @relation(fields: [operatorProfileId], references: [id])
+  lowbedVehicle     LowbedVehicle?      @relation(fields: [lowbedVehicleId], references: [id])
+  technicianProfile TechnicianProfile?  @relation(fields: [technicianProfileId], references: [id])
+
+  participants    BookingParticipant[]
+  milestones      BookingMilestone[]
+  pdiOrders       PDIOrder[]
+  dailyCheckIns   DailyCheckIn[]
+  incidents       BreakdownIncident[]
+  disputes        DisputeCase[]
+  paymentIntents  PaymentIntent[]
+  ledgerEntries   EscrowLedgerEntry[]
+  payouts         Payout[]
+  refunds         Refund[]
+  invoices        Invoice[]
+
+  @@index([customerUserId, status])
+  @@index([machineId, startAt, endAt])
+  @@index([status, createdAt])
+  @@map("booking")
+}
+
+/// One confirmation demand per mandatory party (owner/operator/lowbed/tech).
+/// Confirmation happens through a secure tokenised link — no financial data in
+/// the notification body.
+model BookingParticipant {
+  id          String            @id @default(cuid())
+  bookingId   String
+  partyType   ParticipantType
+  partyRefId  String
+  userId      String?
+  phoneE164   String?
+  displayName String?
+  status      ParticipantStatus @default(PENDING)
+  token       String            @unique
+  notifiedAt  DateTime?
+  respondedAt DateTime?
+  reason      String?
+  createdAt   DateTime          @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@unique([bookingId, partyType, partyRefId])
+  @@index([bookingId])
+  @@map("booking_participant")
+}
+
+model BookingMilestone {
+  id            String           @id @default(cuid())
+  bookingId     String
+  step          DispatchMilestone
+  status        MilestoneStatus  @default(PENDING)
+  sortOrder     Int
+  dueAt         DateTime?
+  completedAt   DateTime?
+  completedById String?
+  evidenceJson  Json?
+  notes         String?
+  createdAt     DateTime         @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@unique([bookingId, step])
+  @@index([bookingId])
+  @@map("booking_milestone")
+}
+
+// ===========================================================================
+// PDI — pre-delivery inspection (brief §5.6, §6.5)
+// ===========================================================================
+
+model PDIOrder {
+  id                  String    @id @default(cuid())
+  bookingId           String
+  technicianProfileId String?
+  status              PdiStatus @default(SCHEDULED)
+  scheduledAt         DateTime?
+  startedAt           DateTime?
+  completedAt         DateTime?
+  summary             String?
+  resultJson          Json?
+  waiverReason        String?
+  approvedById        String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  booking           Booking            @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  technicianProfile TechnicianProfile? @relation(fields: [technicianProfileId], references: [id])
+  checklist         PDIChecklistItem[]
+
+  @@index([bookingId])
+  @@index([status])
+  @@map("pdi_order")
+}
+
+model PDIChecklistItem {
+  id         String  @id @default(cuid())
+  pdiOrderId String
+  code       String
+  label      String
+  passed     Boolean?
+  note       String?
+  assetId    String?
+  sortOrder  Int     @default(0)
+
+  pdiOrder PDIOrder @relation(fields: [pdiOrderId], references: [id], onDelete: Cascade)
+
+  @@index([pdiOrderId])
+  @@map("pdi_checklist_item")
+}
+
+// ===========================================================================
+// Daily operations (brief §4.1 field ops, §5.7)
+// ===========================================================================
+
+/// Text-first, weak-connectivity daily check-in. `clientGeneratedId` lets an
+/// offline device retry safely; the unique on (booking, day) dedupes the day.
+model DailyCheckIn {
+  id                 String      @id @default(cuid())
+  bookingId          String
+  occurredOn         DateTime    @db.Date
+  status             DailyStatus
+  hoursWorked        Decimal     @db.Decimal(6, 2) @default(0)
+  hourMeterReading   Decimal?    @db.Decimal(12, 2)
+  standbyReason      String?
+  breakdownNote      String?
+  clientReference    String?
+  notes              String?
+  photoAssetId       String?
+  submittedById      String?
+  syncState          SyncState   @default(SYNCED)
+  clientGeneratedId  String?
+  submittedAt        DateTime    @default(now())
+  createdAt          DateTime    @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@unique([bookingId, occurredOn])
+  @@index([bookingId])
+  @@map("daily_check_in")
+}
+
+model BreakdownIncident {
+  id             String         @id @default(cuid())
+  bookingId      String
+  reportedById   String?
+  occurredAt     DateTime
+  category       String?
+  description    String
+  status         IncidentStatus @default(OPEN)
+  resolution     String?
+  resolutionJson Json?
+  downtimeHours  Decimal?       @db.Decimal(6, 2)
+  evidenceJson   Json?
+  resolvedById   String?
+  resolvedAt     DateTime?
+  createdAt      DateTime       @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId])
+  @@index([status])
+  @@map("breakdown_incident")
+}
+
+model DisputeCase {
+  id             String        @id @default(cuid())
+  bookingId      String
+  openedById     String
+  category       String
+  description    String
+  status         DisputeStatus @default(OPEN)
+  resolution     String?
+  resolutionJson Json?
+  resolvedById   String?
+  resolvedAt     DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId])
+  @@index([status])
+  @@map("dispute_case")
+}
+
+// ===========================================================================
+// Payments, escrow ledger, payouts & refunds (brief §5.5, §5.7, §9)
+// ===========================================================================
+
+model PaymentIntent {
+  id               String        @id @default(cuid())
+  bookingId        String
+  provider         String // "paystack" | "mock"
+  reference        String        @unique
+  providerRef      String?
+  amountMinor      BigInt
+  currencyCode     String
+  status           PaymentStatus @default(INITIATED)
+  authorizationUrl String?
+  metadataJson     Json?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId])
+  @@index([status])
+  @@map("payment_intent")
+}
+
+/// Append-only, immutable. Financial history is never edited — corrections are
+/// new entries that reference the entry they reverse.
+model EscrowLedgerEntry {
+  id              String          @id @default(cuid())
+  bookingId       String?
+  paymentIntentId String?
+  entryType       LedgerEntryType
+  direction       LedgerDirection
+  amountMinor     BigInt
+  currencyCode    String
+  reversesEntryId String?
+  description     String?
+  metadataJson    Json?
+  actorUserId     String?
+  occurredAt      DateTime        @default(now())
+  createdAt       DateTime        @default(now())
+
+  booking Booking? @relation(fields: [bookingId], references: [id])
+
+  @@index([bookingId])
+  @@index([entryType, occurredAt])
+  @@map("escrow_ledger_entry")
+}
+
+model Payout {
+  id                String           @id @default(cuid())
+  bookingId         String
+  supplierProfileId String?
+  payeeType         PayoutPayeeType
+  payeeRefId        String?
+  amountMinor       BigInt
+  currencyCode      String
+  status            PayoutStatus     @default(PENDING)
+  reference         String?
+  approvedById      String?
+  approvedAt        DateTime?
+  paidAt            DateTime?
+  notes             String?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  booking         Booking          @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  supplierProfile SupplierProfile? @relation(fields: [supplierProfileId], references: [id])
+
+  @@index([bookingId])
+  @@index([status])
+  @@map("payout")
+}
+
+model Refund {
+  id              String       @id @default(cuid())
+  bookingId       String
+  paymentIntentId String?
+  amountMinor     BigInt
+  currencyCode    String
+  status          RefundStatus @default(PENDING)
+  reason          String?
+  providerRef     String?
+  approvedById    String?
+  approvedAt      DateTime?
+  processedAt     DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId])
+  @@index([status])
+  @@map("refund")
+}
+
+model Invoice {
+  id             String        @id @default(cuid())
+  bookingId      String
+  number         String        @unique
+  status         InvoiceStatus @default(ISSUED)
+  currencyCode   String
+  subtotalMinor  BigInt
+  feeMinor       BigInt        @default(0)
+  totalMinor     BigInt
+  lineItemsJson  Json
+  issuedAt       DateTime      @default(now())
+  dueAt          DateTime?
+  paidAt         DateTime?
+  createdAt      DateTime      @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId])
+  @@map("invoice")
+}
+
+// ===========================================================================
 // Enums
 // ===========================================================================
 
@@ -1016,4 +1495,197 @@ enum AssetKind {
   PHOTO
   VIDEO
   DOCUMENT
+}
+
+// --- Transaction & fulfilment enums (mirror @abuja/shared state tables) -----
+
+enum QuoteStatus {
+  DRAFT
+  QUOTED
+  HOLD_CREATED
+  CONVERTED
+  EXPIRED
+  ABANDONED
+}
+
+enum FuelMode {
+  DRY
+  WET
+}
+
+enum OperatorSource {
+  PLATFORM
+  OWNER_MANDATED
+  CUSTOMER_PROVIDED
+}
+
+enum HoldStatus {
+  ACTIVE
+  CONFIRMED
+  RELEASED
+  EXPIRED
+  CONVERTED
+}
+
+enum BookingStatus {
+  DRAFT
+  QUOTED
+  PENDING_CONFIRMATION
+  AWAITING_PAYMENT
+  PAID
+  PDI_PENDING
+  DISPATCH_READY
+  IN_TRANSIT
+  DELIVERED
+  ACTIVE
+  COMPLETION_PENDING
+  COMPLETED
+  EXPIRED
+  DECLINED
+  CANCELLED
+  PDI_FAILED
+  SWAP_REQUIRED
+  BREAKDOWN
+  DISPUTED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  INITIATED
+  REQUIRES_ACTION
+  AUTHORISED
+  CAPTURED
+  HELD
+  PARTIALLY_RELEASED
+  RELEASED
+  FAILED
+  CANCEL_PENDING
+  REFUND_PENDING
+  REFUNDED
+  RECONCILIATION_REQUIRED
+}
+
+enum ParticipantType {
+  SUPPLIER
+  OPERATOR
+  LOWBED
+  TECHNICIAN
+}
+
+enum ParticipantStatus {
+  PENDING
+  NOTIFIED
+  CONFIRMED
+  DECLINED
+  TIMEOUT
+  CANCELLED
+}
+
+enum MilestoneStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  SKIPPED
+  FAILED
+}
+
+enum DispatchMilestone {
+  BOOKING_CONFIRMED
+  PDI_SCHEDULED
+  PDI_PASSED
+  YARD_RELEASE
+  LOWBED_ASSIGNED
+  LOADING_STARTED
+  MACHINE_DEPARTED
+  MACHINE_ARRIVED
+  MACHINE_UNLOADED
+  OPERATOR_ARRIVED
+  HANDOVER_ACCEPTED
+  RENTAL_ACTIVE
+}
+
+enum PdiStatus {
+  NOT_REQUIRED
+  SCHEDULED
+  IN_PROGRESS
+  PASSED
+  FAILED
+  WAIVED
+}
+
+enum DailyStatus {
+  ACTIVE_WORK
+  CLIENT_STANDBY
+  MACHINE_BREAKDOWN
+}
+
+enum SyncState {
+  SYNCED
+  PENDING_SYNC
+}
+
+enum IncidentStatus {
+  OPEN
+  INVESTIGATING
+  RESOLVED
+  REJECTED
+}
+
+enum DisputeStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  REJECTED
+  ESCALATED
+}
+
+enum LedgerEntryType {
+  CUSTOMER_CHARGE
+  CUSTOMER_CONVENIENCE_FEE
+  PLATFORM_FEE
+  SUPPLIER_COMMISSION
+  OPERATOR_FEE
+  PDI_AMOUNT
+  LOWBED_AMOUNT
+  DEPOSIT
+  TAX
+  REFUND
+  PAYOUT
+  MANUAL_ADJUSTMENT
+}
+
+enum LedgerDirection {
+  DEBIT
+  CREDIT
+}
+
+enum PayoutPayeeType {
+  SUPPLIER
+  OPERATOR
+  LOWBED
+  TECHNICIAN
+  PLATFORM
+}
+
+enum PayoutStatus {
+  PENDING
+  APPROVED
+  PAID
+  FAILED
+  CANCELLED
+}
+
+enum RefundStatus {
+  PENDING
+  APPROVED
+  PAID
+  FAILED
+  REJECTED
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PAID
+  VOID
 }

@@ -1,0 +1,382 @@
+import type { FastifyInstance } from "fastify";
+import { assertTransition, badRequest, conflict, forbidden, notFound, PAYMENT_TRANSITIONS, type PaymentStatus } from "@abuja/shared";
+import type { Prisma as DbPrisma } from "@abuja/db";
+import { getPaymentProvider } from "../../integrations/payments/index.js";
+import { env } from "../../env.js";
+import type { AuthContext } from "../../plugins/auth.js";
+import { postLedger, ledgerBalanceMinor } from "../../lib/ledger.js";
+import { invoiceNumber } from "../../lib/reference.js";
+import { transitionBooking } from "../bookings/service.js";
+
+type Snapshot = {
+  lines?: { code: string; label: string; quantity: number; amountMinor: string }[];
+  subtotalMinor?: string;
+  customerFeeMinor?: string;
+  customerTotalMinor?: string;
+  depositMinor?: string;
+  supplierPayoutMinor?: string;
+  operatorPayoutMinor?: string;
+  lowbedPayoutMinor?: string;
+  pdiPayoutMinor?: string;
+};
+
+/**
+ * Payments, escrow ledger, invoices, payouts and refunds (brief §5.5, §5.7).
+ * The internal ledger is independent of the payment provider so the books stay
+ * explainable even if the provider changes.
+ */
+
+export async function createPaymentIntentForBooking(
+  app: FastifyInstance,
+  auth: AuthContext,
+  bookingId: string,
+  input: { email?: string; callbackUrl?: string },
+) {
+  const booking = await app.prisma.booking.findUnique({ where: { id: bookingId } });
+  if (!booking) throw notFound("Booking not found");
+  if (!auth.isPlatformStaff && booking.customerUserId !== auth.userId) {
+    throw forbidden("You do not have access to this booking");
+  }
+  if (booking.status !== "AWAITING_PAYMENT") {
+    throw conflict(`Booking is ${booking.status}; payment is only accepted once all parties confirm`);
+  }
+
+  const existing = await app.prisma.paymentIntent.findFirst({
+    where: { bookingId, status: { in: ["INITIATED", "REQUIRES_ACTION"] } },
+    orderBy: { createdAt: "desc" },
+  });
+  if (existing?.authorizationUrl) return existing;
+
+  const provider = getPaymentProvider();
+  const reference = `ABJ-${booking.reference}-${Date.now().toString(36)}`;
+  const customer = await app.prisma.user.findUnique({ where: { id: booking.customerUserId } });
+  const email = input.email ?? customer?.email ?? `${booking.reference.toLowerCase()}@abuja-machinery.local`;
+
+  const intent = await app.prisma.paymentIntent.create({
+    data: {
+      bookingId,
+      provider: provider.name,
+      reference,
+      amountMinor: booking.customerTotalMinor,
+      currencyCode: booking.currencyCode,
+      status: "INITIATED",
+      metadataJson: { bookingReference: booking.reference },
+    },
+  });
+
+  const init = await provider.initialize({
+    email,
+    amountMinor: Number(booking.customerTotalMinor),
+    currency: booking.currencyCode,
+    reference,
+    callbackUrl: input.callbackUrl ?? `${env.WEB_PUBLIC_URL}/bookings/${bookingId}`,
+    metadata: { bookingId, bookingReference: booking.reference },
+  });
+
+  const updated = await app.prisma.paymentIntent.update({
+    where: { id: intent.id },
+    data: {
+      status: "REQUIRES_ACTION",
+      providerRef: init.providerRef,
+      authorizationUrl: init.authorizationUrl,
+    },
+  });
+
+  await app.audit.record({
+    actorUserId: auth.userId,
+    organisationId: booking.customerOrgId,
+    action: "payment.intent_created",
+    entityType: "PaymentIntent",
+    entityId: intent.id,
+    after: { reference, amountMinor: booking.customerTotalMinor.toString() },
+  });
+
+  return updated;
+}
+
+/**
+ * Apply a successful payment exactly once. Idempotent on the payment intent's
+ * status, so a replayed webhook cannot double-post to the ledger (brief §9).
+ */
+export async function applyPaymentSuccess(
+  app: FastifyInstance,
+  intentId: string,
+  payload: { amountMinor: number; providerRef?: string },
+) {
+  const intent = await app.prisma.paymentIntent.findUnique({ where: { id: intentId } });
+  if (!intent) throw notFound("Payment intent not found");
+
+  const settled: PaymentStatus[] = ["CAPTURED", "HELD", "PARTIALLY_RELEASED", "RELEASED"];
+  if (settled.includes(intent.status as PaymentStatus)) return { alreadyApplied: true, intent };
+
+  if (BigInt(payload.amountMinor) > 0n && BigInt(payload.amountMinor) < intent.amountMinor) {
+    throw badRequest("Paid amount is less than the amount due");
+  }
+
+  // Walk the payment state machine to HELD (funds captured and escrowed).
+  let current = intent.status as PaymentStatus;
+  const path: PaymentStatus[] =
+    current === "INITIATED" || current === "REQUIRES_ACTION"
+      ? ["AUTHORISED", "CAPTURED", "HELD"]
+      : current === "AUTHORISED"
+        ? ["CAPTURED", "HELD"]
+        : ["HELD"];
+  for (const next of path) {
+    assertTransition(PAYMENT_TRANSITIONS, current, next);
+    current = next;
+  }
+
+  const booking = await app.prisma.booking.findUniqueOrThrow({ where: { id: intent.bookingId } });
+  const snapshot = booking.pricingSnapshotJson as Snapshot;
+
+  await app.prisma.$transaction([
+    app.prisma.paymentIntent.update({
+      where: { id: intent.id },
+      data: { status: current, providerRef: payload.providerRef ?? intent.providerRef },
+    }),
+    app.prisma.escrowLedgerEntry.createMany({
+      data: [
+        {
+          bookingId: booking.id,
+          paymentIntentId: intent.id,
+          entryType: "CUSTOMER_CHARGE",
+          direction: "CREDIT",
+          amountMinor: booking.customerTotalMinor,
+          currencyCode: booking.currencyCode,
+          description: "Customer payment received into escrow",
+          actorUserId: null,
+        },
+        ...(booking.depositMinor > 0n
+          ? [
+              {
+                bookingId: booking.id,
+                paymentIntentId: intent.id,
+                entryType: "DEPOSIT" as const,
+                direction: "CREDIT" as const,
+                amountMinor: booking.depositMinor,
+                currencyCode: booking.currencyCode,
+                description: "Security deposit component",
+              },
+            ]
+          : []),
+      ],
+    }),
+  ]);
+
+  if (booking.status === "AWAITING_PAYMENT") {
+    await transitionBooking(app, null, booking.id, "PAID", { reason: "payment captured" });
+  }
+
+  await issueInvoice(app, booking.id);
+  await createPayoutsForBooking(app, booking.id);
+
+  await app.audit.record({
+    action: "payment.captured",
+    entityType: "PaymentIntent",
+    entityId: intent.id,
+    after: { amountMinor: booking.customerTotalMinor.toString(), reference: intent.reference },
+    sourceChannel: "API",
+  });
+  await app.track.event({ event: "booking_paid", cityId: booking.cityId, properties: { bookingId: booking.id, amountMinor: booking.customerTotalMinor.toString() } });
+
+  void snapshot;
+  return { alreadyApplied: false, intentId: intent.id };
+}
+
+export async function issueInvoice(app: FastifyInstance, bookingId: string) {
+  const existing = await app.prisma.invoice.findFirst({ where: { bookingId } });
+  if (existing) return existing;
+
+  const booking = await app.prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
+  const snapshot = booking.pricingSnapshotJson as Snapshot;
+  const year = new Date().getFullYear();
+  const count = await app.prisma.invoice.count({ where: { number: { startsWith: `INV-${year}-` } } });
+
+  return app.prisma.invoice.create({
+    data: {
+      bookingId,
+      number: invoiceNumber(count + 1, year),
+      status: "ISSUED",
+      currencyCode: booking.currencyCode,
+      subtotalMinor: booking.subtotalMinor,
+      feeMinor: booking.customerTotalMinor - booking.subtotalMinor,
+      totalMinor: booking.customerTotalMinor,
+      lineItemsJson: (snapshot.lines ?? []) as unknown as DbPrisma.InputJsonValue,
+      dueAt: booking.startAt,
+    },
+  });
+}
+
+/**
+ * Raise the payout obligations (PENDING) from the booking's pricing snapshot.
+ * Funds are only released later, against evidence and oversight (brief §5.7).
+ */
+export async function createPayoutsForBooking(app: FastifyInstance, bookingId: string) {
+  const existing = await app.prisma.payout.count({ where: { bookingId } });
+  if (existing > 0) return;
+
+  const booking = await app.prisma.booking.findUniqueOrThrow({
+    where: { id: bookingId },
+    include: { machine: { include: { supplierProfile: true } } },
+  });
+  const s = booking.pricingSnapshotJson as Snapshot;
+
+  const rows: DbPrisma.PayoutCreateManyInput[] = [];
+  const push = (payeeType: "SUPPLIER" | "OPERATOR" | "LOWBED" | "TECHNICIAN", amount: string | undefined, refId: string | null) => {
+    const amountMinor = BigInt(amount ?? "0");
+    if (amountMinor <= 0n) return;
+    rows.push({
+      bookingId,
+      supplierProfileId: payeeType === "SUPPLIER" ? booking.machine.supplierProfile.id : null,
+      payeeType,
+      payeeRefId: refId,
+      amountMinor,
+      currencyCode: booking.currencyCode,
+      status: "PENDING",
+    });
+  };
+  push("SUPPLIER", s.supplierPayoutMinor, booking.machine.supplierProfile.id);
+  push("OPERATOR", s.operatorPayoutMinor, booking.operatorProfileId);
+  push("LOWBED", s.lowbedPayoutMinor, booking.lowbedVehicleId);
+  push("TECHNICIAN", s.pdiPayoutMinor, booking.technicianProfileId);
+
+  if (rows.length > 0) await app.prisma.payout.createMany({ data: rows });
+}
+
+/** Release a pending payout to its payee. Manual action always carries a reason. */
+export async function releasePayout(app: FastifyInstance, auth: AuthContext, payoutId: string, reason?: string) {
+  const payout = await app.prisma.payout.findUnique({ where: { id: payoutId } });
+  if (!payout) throw notFound("Payout not found");
+  if (payout.status === "PAID") return payout;
+  if (payout.status !== "PENDING" && payout.status !== "APPROVED") {
+    throw conflict(`Payout is ${payout.status} and cannot be released`);
+  }
+
+  const updated = await app.prisma.payout.update({
+    where: { id: payoutId },
+    data: { status: "PAID", approvedById: auth.userId, approvedAt: new Date(), paidAt: new Date(), notes: reason ?? payout.notes },
+  });
+
+  await postLedger(app, [
+    {
+      bookingId: payout.bookingId,
+      entryType: "PAYOUT",
+      direction: "DEBIT",
+      amountMinor: payout.amountMinor,
+      currencyCode: payout.currencyCode,
+      description: `Payout released to ${payout.payeeType}`,
+      actorUserId: auth.userId,
+      metadata: { payoutId: payout.id, payeeRefId: payout.payeeRefId },
+    },
+  ]);
+
+  await app.audit.record({
+    actorUserId: auth.userId,
+    action: "payout.released",
+    entityType: "Payout",
+    entityId: payout.id,
+    before: { status: payout.status },
+    after: { status: "PAID", amountMinor: payout.amountMinor.toString() },
+    reason,
+  });
+
+  return updated;
+}
+
+export async function createRefund(
+  app: FastifyInstance,
+  auth: AuthContext,
+  bookingId: string,
+  amountMinor: bigint,
+  reason: string,
+) {
+  const booking = await app.prisma.booking.findUnique({ where: { id: bookingId } });
+  if (!booking) throw notFound("Booking not found");
+  if (amountMinor <= 0n) throw badRequest("Refund amount must be positive");
+
+  const held = await ledgerBalanceMinor(app, bookingId);
+  if (amountMinor > held) throw conflict("Refund exceeds the escrow balance held for this booking");
+
+  const refund = await app.prisma.refund.create({
+    data: {
+      bookingId,
+      amountMinor,
+      currencyCode: booking.currencyCode,
+      status: "PENDING",
+      reason,
+    },
+  });
+
+  await app.audit.record({
+    actorUserId: auth.userId,
+    action: "refund.requested",
+    entityType: "Refund",
+    entityId: refund.id,
+    after: { amountMinor: amountMinor.toString(), reason },
+  });
+
+  return refund;
+}
+
+/** Approve and process a refund through the payment provider. */
+export async function processRefund(app: FastifyInstance, auth: AuthContext, refundId: string) {
+  const refund = await app.prisma.refund.findUnique({ where: { id: refundId } });
+  if (!refund) throw notFound("Refund not found");
+  if (refund.status === "PAID") return refund;
+
+  const booking = await app.prisma.booking.findUniqueOrThrow({ where: { id: refund.bookingId } });
+  const intent = await app.prisma.paymentIntent.findFirst({
+    where: { bookingId: booking.id, status: { in: ["HELD", "PARTIALLY_RELEASED", "CAPTURED"] } },
+    orderBy: { createdAt: "desc" },
+  });
+
+  const provider = getPaymentProvider();
+  const result = intent
+    ? await provider.refund({ reference: intent.providerRef ?? intent.reference, amountMinor: Number(refund.amountMinor) })
+    : { status: "success" as const, providerRef: undefined };
+
+  if (result.status !== "success") {
+    await app.prisma.refund.update({ where: { id: refundId }, data: { status: "FAILED" } });
+    throw conflict(`Refund failed at provider: ${result.error ?? "unknown"}`);
+  }
+
+  await app.prisma.refund.update({
+    where: { id: refundId },
+    data: { status: "PAID", approvedById: auth.userId, approvedAt: new Date(), processedAt: new Date(), providerRef: result.providerRef },
+  });
+
+  await postLedger(app, [
+    {
+      bookingId: booking.id,
+      paymentIntentId: intent?.id ?? null,
+      entryType: "REFUND",
+      direction: "DEBIT",
+      amountMinor: refund.amountMinor,
+      currencyCode: refund.currencyCode,
+      description: `Refund processed: ${refund.reason ?? ""}`.trim(),
+      actorUserId: auth.userId,
+      metadata: { refundId: refund.id },
+    },
+  ]);
+
+  if (intent && intent.status === "HELD") {
+    await app.prisma.paymentIntent.update({ where: { id: intent.id }, data: { status: "REFUNDED" } });
+  }
+  if (!["REFUNDED", "COMPLETED", "CANCELLED"].includes(booking.status)) {
+    await transitionBooking(app, { ...auth, isPlatformStaff: true }, booking.id, "REFUNDED", { reason: refund.reason ?? "refunded", override: true });
+  }
+
+  await app.audit.record({
+    actorUserId: auth.userId,
+    action: "refund.processed",
+    entityType: "Refund",
+    entityId: refund.id,
+    after: { amountMinor: refund.amountMinor.toString(), providerRef: result.providerRef },
+  });
+
+  return app.prisma.refund.findUniqueOrThrow({ where: { id: refundId } });
+}
+
+export async function listLedger(app: FastifyInstance, bookingId: string) {
+  return app.prisma.escrowLedgerEntry.findMany({ where: { bookingId }, orderBy: { occurredAt: "asc" } });
+}

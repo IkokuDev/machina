@@ -51,7 +51,18 @@ export async function machineRoutes(app: FastifyInstance) {
       include: {
         category: { select: { code: true, name: true } },
         class: { select: { code: true, name: true, tonnageMin: true, tonnageMax: true } },
-        supplierProfile: { select: { displayName: true, type: true } },
+        supplierProfile: {
+          select: {
+            displayName: true,
+            type: true,
+            operatorProfiles: {
+              where: { status: "VERIFIED" },
+              take: 1,
+              orderBy: { createdAt: "asc" },
+              select: { id: true, fullName: true },
+            },
+          },
+        },
         attachments: { include: { attachmentType: { select: { code: true, name: true } } } },
         photos: { orderBy: { sortOrder: "asc" }, take: 1, include: { asset: { select: { storageKey: true } } } },
         rateCards: { orderBy: { effectiveFrom: "desc" }, take: 1 },
@@ -78,7 +89,13 @@ export async function machineRoutes(app: FastifyInstance) {
             minRentalDays: m.minRentalDays,
             category: m.category,
             class: m.class,
-            supplier: m.supplierProfile,
+            supplier: {
+              displayName: m.supplierProfile.displayName,
+              type: m.supplierProfile.type,
+            },
+            ownerOperator: m.supplierProfile.operatorProfiles[0]
+              ? { id: m.supplierProfile.operatorProfiles[0].id, fullName: m.supplierProfile.operatorProfiles[0].fullName }
+              : null,
             attachments: m.attachments.map((a) => ({
               code: a.attachmentType.code,
               name: a.attachmentType.name,

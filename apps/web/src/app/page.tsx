@@ -1,97 +1,274 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { api, ApiError, getAccessToken, setTokens } from "@/lib/api";
+import Link from "next/link";
+import { getAccessToken } from "@/lib/api";
 
-export default function LoginPage() {
-  const router = useRouter();
-  const [phone, setPhone] = useState("");
-  const [code, setCode] = useState("");
-  const [stage, setStage] = useState<"phone" | "code">("phone");
-  const [devCode, setDevCode] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+const HERO_IMG =
+  "https://coresg-normal.trae.ai/api/ide/v1/tool_text_to_image?prompt=" +
+  "Cinematic%20photo%20of%20a%20yellow%20hydraulic%20excavator%20and%20a%20lowbed%20trailer%20truck%20on%20a%20dusty%20construction%20site%20at%20golden%20hour%20in%20Abuja%20Nigeria,%20warm%20sunlight,%20modern%20city%20skyline%20in%20the%20distance,%20professional%20heavy%20machinery%20rental%20fleet,%20ultra%20detailed" +
+  "&image_size=landscape_4_3";
+
+const STEPS = [
+  {
+    title: "Configure",
+    body: "Pick your machine, dates, operator, lowbed mobilisation and site. Five quick steps — no phone calls.",
+  },
+  {
+    title: "Instant itemised quote",
+    body: "See a transparent price with every line broken out and the exact rate rules that produced it.",
+  },
+  {
+    title: "Reserve & confirm",
+    body: "We hold the machine while the supplier, operator and technician ping-confirm. Nobody is left guessing.",
+  },
+  {
+    title: "Mobilise & inspect",
+    body: "Pre-delivery inspection, then lowbed dispatch with live milestones from yard release to on-site arrival.",
+  },
+  {
+    title: "Operate & settle",
+    body: "Daily check-ins, breakdown pauses and one escrow ledger. Payouts release only after verified delivery.",
+  },
+];
+
+const FEATURES = [
+  {
+    ico: "🧭",
+    title: "One orchestration engine",
+    body: "Availability, operators, lowbed logistics, inspection and confirmation coordinated in one place — not a listings directory.",
+  },
+  {
+    ico: "🔒",
+    title: "Escrowed payments",
+    body: "Funds are held in a ledger and released to suppliers only after verified delivery. Refunds and payouts are auditable to the kobo.",
+  },
+  {
+    ico: "🪪",
+    title: "Verified supply",
+    body: "Every supplier, operator, lowbed and technician clears document checks before they can be booked.",
+  },
+  {
+    ico: "📸",
+    title: "Evidence & audit",
+    body: "PDI reports, dispatch milestones, daily meter readings and breakdown logs — captured, timestamped and dispute-ready.",
+  },
+];
+
+const AREAS = [
+  "Idu Industrial District",
+  "Karmo",
+  "Gudu",
+  "Kugbo",
+  "Airport Road",
+  "Lugbe",
+  "Sabon Lugbe",
+  "Kubwa",
+  "Kuje",
+  "Bwari",
+  "Gwagwalada",
+];
+
+export default function HomePage() {
+  const [authed, setAuthed] = useState(false);
 
   useEffect(() => {
-    if (getAccessToken()) router.replace("/dashboard");
-  }, [router]);
-
-  async function handleRequestOtp() {
-    setError(null);
-    setBusy(true);
-    try {
-      const res = await api.requestOtp(phone.trim());
-      setDevCode(res.devCode ?? null);
-      setStage("code");
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not send the code");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleVerify() {
-    setError(null);
-    setBusy(true);
-    try {
-      const res = await api.verifyOtp(phone.trim(), code.trim());
-      setTokens(res.tokens);
-      router.replace("/dashboard");
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not verify the code");
-    } finally {
-      setBusy(false);
-    }
-  }
+    setAuthed(!!getAccessToken());
+  }, []);
 
   return (
-    <main className="shell">
-      <div className="brand">
-        <h1>Abuja Machinery</h1>
-        <span>rental &amp; mobilisation</span>
-      </div>
-      <p className="muted">Sign in with your phone number to continue.</p>
+    <main className="site">
+      <nav className="nav">
+        <div className="brand">
+          <h1>Abuja Machinery</h1>
+          <span>rental &amp; mobilisation</span>
+        </div>
+        <div className="nav-links">
+          <a href="#how">How it works</a>
+          <a href="#pricing">Pricing</a>
+          <Link href="/directory">Directory</Link>
+          <a href="#coverage">Coverage</a>
+          <Link href={authed ? "/dashboard" : "/login"} className="btn sm">
+            {authed ? "Go to console" : "Sign in"}
+          </Link>
+        </div>
+      </nav>
 
-      <div className="card">
-        <h2>Sign in</h2>
-        <label htmlFor="phone">Phone number</label>
-        <input
-          id="phone"
-          inputMode="tel"
-          placeholder="+234 800 000 0002"
-          value={phone}
-          disabled={stage === "code"}
-          onChange={(e) => setPhone(e.target.value)}
-        />
+      <section className="hero">
+        <div>
+          <span className="eyebrow">Abuja FCT &amp; corridors</span>
+          <h1>Heavy machinery, on site and on time.</h1>
+          <p className="lede">
+            We don&apos;t just list excavators and loaders. We orchestrate the whole job — machine
+            availability, certified operators, lowbed mobilisation, pre-delivery inspection and
+            confirmation — with one transparent price and escrowed payment.
+          </p>
+          <div className="cta-row">
+            <Link href="/book" className="btn">
+              Get an instant quote
+            </Link>
+            <Link href={authed ? "/dashboard" : "/login"} className="btn ghost">
+              {authed ? "Open the console" : "Sign in"}
+            </Link>
+          </div>
+          <div className="trust">
+            <span className="chip">Verified suppliers</span>
+            <span className="chip">PDI inspected</span>
+            <span className="chip">Escrowed payments</span>
+            <span className="chip">Operator included</span>
+            <span className="chip">Lowbed mobilisation</span>
+          </div>
+        </div>
+        <div className="hero-media">
+          <img src={HERO_IMG} alt="Excavator and lowbed truck on an Abuja construction site" />
+          <div className="badge">
+            <strong>One booking.</strong> Machine, operator, lowbed, inspection and settlement — coordinated end to end.
+          </div>
+        </div>
+      </section>
 
-        {stage === "phone" ? (
-          <button onClick={handleRequestOtp} disabled={busy || phone.trim().length < 7}>
-            {busy ? "Sending…" : "Send verification code"}
-          </button>
-        ) : (
-          <>
-            <label htmlFor="code">Verification code</label>
-            <input
-              id="code"
-              inputMode="numeric"
-              placeholder="6-digit code"
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-            />
-            <button onClick={handleVerify} disabled={busy || code.trim().length < 4}>
-              {busy ? "Verifying…" : "Verify & continue"}
-            </button>
-            <button className="ghost" onClick={() => { setStage("phone"); setCode(""); setDevCode(null); }} disabled={busy}>
-              Use a different number
-            </button>
-            {devCode ? <div className="devcode">Dev code: {devCode}</div> : null}
-          </>
-        )}
+      <section className="section">
+        <span className="eyebrow">Why teams book here</span>
+        <h2 className="heading">Built for jobs that can&apos;t slip</h2>
+        <p className="sub">
+          Contractors, developers and suppliers use the platform to move heavy equipment across the
+          FCT without the guesswork, the phone tag or the surprise invoices.
+        </p>
+        <div className="grid cols-4">
+          {FEATURES.map((f) => (
+            <div className="feature" key={f.title}>
+              <span className="ico" aria-hidden>{f.ico}</span>
+              <h3>{f.title}</h3>
+              <p>{f.body}</p>
+            </div>
+          ))}
+        </div>
+      </section>
 
-        {error ? <div className="error">{error}</div> : null}
-        <p className="hint">Seeded demo numbers: +2348000000001 (admin), +2348000000002 (contractor), +2348000000003 (supplier).</p>
-      </div>
+      <section className="section" id="how">
+        <span className="eyebrow">How it works</span>
+        <h2 className="heading">From request to settlement in five steps</h2>
+        <p className="sub">
+          Every booking follows the same disciplined path, so a chef, a contractor and a finance
+          officer all see the same truth.
+        </p>
+        <div className="steps">
+          {STEPS.map((s, i) => (
+            <div className="step" key={s.title}>
+              <span className="num">{i + 1}</span>
+              <h3>{s.title}</h3>
+              <p>{s.body}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="section" id="pricing">
+        <span className="eyebrow">Pricing</span>
+        <h2 className="heading">Clear rates, itemised to the kobo</h2>
+        <p className="sub">
+          Rates below are indicative for the Abuja pilot and are always confirmed on your
+          itemised quote before you commit. No hidden charges — ever.
+        </p>
+        <div className="grid cols-4">
+          <div className="price-card featured">
+            <span className="tag">Excavator · CAT 320 class</span>
+            <span className="amount">₦350,000</span>
+            <span className="unit">per day · min. 3 days</span>
+            <ul>
+              <li>20-tonne hydraulic excavator</li>
+              <li>₦2,100,000 per week</li>
+              <li>₦8,000,000 per month</li>
+            </ul>
+          </div>
+          <div className="price-card">
+            <span className="tag">Wheel loader</span>
+            <span className="amount">₦220,000</span>
+            <span className="unit">per day · min. 2 days</span>
+            <ul>
+              <li>Site clearing &amp; material handling</li>
+              <li>Dry-lease or with operator</li>
+              <li>PDI included on request</li>
+            </ul>
+          </div>
+          <div className="price-card">
+            <span className="tag">Certified operator</span>
+            <span className="amount">₦30,000</span>
+            <span className="unit">per day</span>
+            <ul>
+              <li>Vetted, class-matched operators</li>
+              <li>Owner-mandated or on request</li>
+              <li>Daily check-ins &amp; hour-meter logs</li>
+            </ul>
+          </div>
+          <div className="price-card">
+            <span className="tag">Lowbed mobilisation</span>
+            <span className="amount">₦500,000</span>
+            <span className="unit">round trip · from</span>
+            <ul>
+              <li>+ ₦5,000 per tonne hauled</li>
+              <li>Yard release → on-site milestones</li>
+              <li>Return leg tracked &amp; evidenced</li>
+            </ul>
+          </div>
+        </div>
+
+        <div className="grid cols-2" style={{ marginTop: 16 }}>
+          <div className="price-card">
+            <span className="tag">Every quote can include</span>
+            <ul style={{ paddingLeft: 18 }}>
+              <li>Pre-delivery inspection (PDI) — ₦35,000 per machine</li>
+              <li>Wet-lease fuel (marked up at the daily diesel reference)</li>
+              <li>Standby / client-delay billing at 50% of the daily rate</li>
+            </ul>
+          </div>
+          <div className="price-card">
+            <span className="tag">Fair, disclosed terms</span>
+            <ul style={{ paddingLeft: 18 }}>
+              <li>Customer convenience fee: 4% of the rental subtotal</li>
+              <li>Refundable security deposit: 30%, held in escrow</li>
+              <li>Free cancellation up to 48 hours before start (20% after)</li>
+              <li>Quotes valid 72 hours; machines held 45 min while parties confirm</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section className="section" id="coverage">
+        <span className="eyebrow">Coverage</span>
+        <h2 className="heading">Serving Abuja and its corridors</h2>
+        <p className="sub">
+          Pickup, mobilisation and return across the Federal Capital Territory — with new
+          neighbourhoods and corridors added as configurable data, not code.
+        </p>
+        <div className="chips">
+          {AREAS.map((a) => (
+            <span className="chip" key={a}>{a}</span>
+          ))}
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="band">
+          <div>
+            <h2>Ready to mobilise?</h2>
+            <p>Configure a job in minutes and get an itemised, escrow-backed quote today.</p>
+          </div>
+          <div className="cta-row">
+            <Link href="/book" className="btn">
+              Get an instant quote
+            </Link>
+            <Link href={authed ? "/dashboard" : "/login"} className="btn ghost">
+              {authed ? "Open the console" : "Sign in"}
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      <footer className="site-footer">
+        <span>© {new Date().getFullYear()} Abuja Machinery — heavy equipment rental &amp; mobilisation.</span>
+        <span>Pilot coverage: Abuja FCT. Rates shown are indicative and confirmed on your quote.</span>
+      </footer>
     </main>
   );
 }

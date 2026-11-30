@@ -40,6 +40,9 @@ export const PERMISSIONS = [
   "supplier:read",
   "supplier:manage",
   "supplier:verify",
+  // Self-service supply onboarding: a signed-in user managing their own
+  // supplier/operator/lowbed profiles and listings (brief §4.2, directory).
+  "onboarding:self",
   "machine:read",
   "machine:manage",
   "operator:read",
@@ -89,6 +92,8 @@ const CUSTOMER_PERMISSIONS: Permission[] = [
   "user:read",
   "location:read",
   "catalogue:read",
+  // Any signed-in user may onboard as an operator or machine/lowbed owner.
+  "onboarding:self",
   "machine:read",
   "operator:read",
   "availability:read",
@@ -178,6 +183,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   CUSTOMER: CUSTOMER_PERMISSIONS,
   MACHINE_OWNER: [
     "org:read",
+    "onboarding:self",
     "machine:read",
     "machine:manage",
     "operator:read",
@@ -190,6 +196,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   ],
   OPERATOR: [
     "org:read",
+    "onboarding:self",
     "booking:read",
     "dispatch:read",
     "dispatch:update",
@@ -197,6 +204,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   ],
   LOWBED_PROVIDER: [
     "org:read",
+    "onboarding:self",
     "lowbed:read",
     "lowbed:manage",
     "availability:read",
@@ -207,6 +215,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   ],
   PDI_TECHNICIAN: [
     "org:read",
+    "onboarding:self",
     "pdi:read",
     "pdi:submit",
     "booking:read",

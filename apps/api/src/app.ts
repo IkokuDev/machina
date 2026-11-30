@@ -12,8 +12,15 @@ import { identityRoutes } from "./modules/identity/routes.js";
 import { locationRoutes } from "./modules/locations/routes.js";
 import { catalogueRoutes } from "./modules/catalogue/routes.js";
 import { machineRoutes } from "./modules/machines/routes.js";
+import { supplyRoutes } from "./modules/supply/routes.js";
+import { onboardingRoutes } from "./modules/onboarding/routes.js";
+import { directoryRoutes } from "./modules/directory/routes.js";
+import { quoteRoutes } from "./modules/quotes/routes.js";
+import { bookingRoutes } from "./modules/bookings/routes.js";
+import { operationsRoutes } from "./modules/operations/routes.js";
 import { auditRoutes } from "./modules/audit/routes.js";
 import { paymentRoutes } from "./modules/payments/routes.js";
+import { reportingRoutes } from "./modules/reporting/routes.js";
 
 /**
  * Compose the modular monolith. Each domain module registers its own routes;
@@ -66,8 +73,15 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(locationRoutes);
   await app.register(catalogueRoutes);
   await app.register(machineRoutes);
+  await app.register(supplyRoutes);
+  await app.register(onboardingRoutes);
+  await app.register(directoryRoutes);
+  await app.register(quoteRoutes);
+  await app.register(bookingRoutes);
+  await app.register(operationsRoutes);
   await app.register(auditRoutes);
   await app.register(paymentRoutes);
+  await app.register(reportingRoutes);
 
   app.get("/", async () => ({
     service: "abuja-machinery-api",

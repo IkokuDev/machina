@@ -25,10 +25,22 @@ export interface VerifiedPayment {
   raw: unknown;
 }
 
+export interface RefundInput {
+  reference: string;
+  amountMinor: number;
+}
+
+export interface RefundResult {
+  status: "success" | "failed";
+  providerRef?: string;
+  error?: string;
+}
+
 export interface PaymentProvider {
   readonly name: string;
   initialize(input: InitializePaymentInput): Promise<InitializePaymentResult>;
   verify(reference: string): Promise<VerifiedPayment>;
+  refund(input: RefundInput): Promise<RefundResult>;
   /** Validate an inbound webhook signature against the raw request body. */
   verifyWebhookSignature(rawBody: string, signature: string | undefined): boolean;
 }
@@ -50,6 +62,10 @@ class MockPaymentProvider implements PaymentProvider {
 
   async verify(reference: string): Promise<VerifiedPayment> {
     return { status: "success", amountMinor: 0, currency: "NGN", reference, raw: { mock: true } };
+  }
+
+  async refund(input: RefundInput): Promise<RefundResult> {
+    return { status: "success", providerRef: `mock_refund_${input.reference}_${newId().slice(0, 8)}` };
   }
 
   verifyWebhookSignature(): boolean {
@@ -119,6 +135,21 @@ class PaystackPaymentProvider implements PaymentProvider {
       reference: json.data.reference,
       raw: json.data,
     };
+  }
+
+  async refund(input: RefundInput): Promise<RefundResult> {
+    try {
+      const res = await fetch(`${this.baseUrl}/refund`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${this.secretKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ transaction: input.reference, amount: input.amountMinor }),
+      });
+      const json = (await res.json()) as { status: boolean; data?: { id?: number }; message?: string };
+      if (!res.ok || !json.status) return { status: "failed", error: json.message ?? `HTTP ${res.status}` };
+      return { status: "success", providerRef: json.data?.id ? String(json.data.id) : undefined };
+    } catch (err) {
+      return { status: "failed", error: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   verifyWebhookSignature(rawBody: string, signature: string | undefined): boolean {

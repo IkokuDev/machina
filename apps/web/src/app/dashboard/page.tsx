@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { api, ApiError, clearTokens, getAccessToken, type CurrentUser } from "@/lib/api";
 
 type Machine = Awaited<ReturnType<typeof api.machines>>["items"][number];
@@ -26,7 +27,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!getAccessToken()) {
-      router.replace("/");
+      router.replace("/login");
       return;
     }
     void (async () => {
@@ -44,7 +45,7 @@ export default function DashboardPage() {
       } catch (e) {
         if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
           clearTokens();
-          router.replace("/");
+          router.replace("/login");
           return;
         }
         setError(e instanceof ApiError ? e.message : "Failed to load dashboard");
@@ -75,6 +76,24 @@ export default function DashboardPage() {
       </div>
 
       {error ? <div className="card"><div className="error">{error}</div></div> : null}
+
+      <div className="card">
+        <h2>Quick actions</h2>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <Link href="/book" className="ghost" style={{ textAlign: "center", padding: "11px 14px", border: "1px solid var(--border)", borderRadius: 10, flex: 1, minWidth: 150 }}>
+            Configure &amp; book
+          </Link>
+          <Link href="/directory" className="ghost" style={{ textAlign: "center", padding: "11px 14px", border: "1px solid var(--border)", borderRadius: 10, flex: 1, minWidth: 150 }}>
+            Supply directory
+          </Link>
+          <Link href="/partners" className="ghost" style={{ textAlign: "center", padding: "11px 14px", border: "1px solid var(--border)", borderRadius: 10, flex: 1, minWidth: 150 }}>
+            Partner workspace
+          </Link>
+          <Link href="/ops" className="ghost" style={{ textAlign: "center", padding: "11px 14px", border: "1px solid var(--border)", borderRadius: 10, flex: 1, minWidth: 150 }}>
+            Operations board
+          </Link>
+        </div>
+      </div>
 
       {me ? (
         <div className="card">
