@@ -1,0 +1,22 @@
+{
+  "name": "abuja-machinery-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MVP foundation for the Abuja heavy machinery rental & mobilisation platform (modular monolith, expansion-ready).",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "db:start": "pnpm --filter @abuja/db db:start",
+    "db:stop": "pnpm --filter @abuja/db db:stop",
+    "db:migrate": "pnpm --filter @abuja/db migrate",
+    "db:seed": "pnpm --filter @abuja/db seed",
+    "db:reset": "pnpm --filter @abuja/db reset",
+    "generate": "pnpm --filter @abuja/db generate",
+    "dev:api": "pnpm --filter @abuja/api dev",
+    "dev:web": "pnpm --filter @abuja/web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

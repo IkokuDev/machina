@@ -1,0 +1,1019 @@
+// ---------------------------------------------------------------------------
+// Abuja Heavy Machinery & Mobilisation Platform — Foundation schema
+// ---------------------------------------------------------------------------
+// Design principles (brief §10):
+//  * Nothing Abuja-specific is hardcoded. Country -> Region -> City ->
+//    ServiceArea / Corridor / DistanceZone are all data.
+//  * Multi-tenant from day one: individuals, contractors, suppliers and
+//    platform staff are all organisations with memberships + role assignments.
+//  * Money is stored as integer minor units (kobo) in BigInt, never floats.
+//  * Pricing, availability and compliance are configurable rows, not constants.
+//  * Every sensitive action lands in AuditEvent (append-only).
+//
+// Transaction entities (Quote, Booking, PaymentIntent, LedgerEntry, PDIOrder,
+// Dispatch, Dispute) are intentionally deferred to Phase 3–4. The foundations
+// they depend on (availability, catalogue, policy sets, orgs, audit) live here.
+// ---------------------------------------------------------------------------
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ===========================================================================
+// Locations & corridors (expansion-ready; brief §10.1)
+// ===========================================================================
+
+model Country {
+  id                   String       @id @default(cuid())
+  code                 String       @unique // ISO 3166-1 alpha-2, e.g. "NG"
+  name                 String
+  currencyCode         String
+  defaultTimeZoneCode  String
+  isActive             Boolean      @default(true)
+  createdAt            DateTime     @default(now())
+
+  regions       Region[]
+  organisations Organisation[]
+
+  @@map("country")
+}
+
+model Currency {
+  code       String  @id // ISO 4217, e.g. "NGN"
+  name       String
+  symbol     String
+  minorUnits Int     @default(2)
+  isActive   Boolean @default(true)
+
+  cities City[]
+
+  @@map("currency")
+}
+
+model TimeZone {
+  code             String  @id // IANA, e.g. "Africa/Lagos"
+  name             String
+  utcOffsetMinutes Int
+  isActive         Boolean @default(true)
+
+  cities City[]
+
+  @@map("time_zone")
+}
+
+model Region {
+  id        String  @id @default(cuid())
+  countryId String
+  code      String // e.g. "FCT"
+  name      String // e.g. "Federal Capital Territory"
+  isActive  Boolean @default(true)
+
+  country Country @relation(fields: [countryId], references: [id])
+  cities  City[]
+
+  @@unique([countryId, code])
+  @@map("region")
+}
+
+model City {
+  id             String  @id @default(cuid())
+  regionId       String
+  code           String // e.g. "ABUJA"
+  name           String // e.g. "Abuja"
+  timeZoneCode   String
+  currencyCode   String
+  latitude       Decimal? @db.Decimal(9, 6)
+  longitude      Decimal? @db.Decimal(9, 6)
+  isActive       Boolean @default(true)
+  createdAt      DateTime @default(now())
+
+  region        Region        @relation(fields: [regionId], references: [id])
+  timeZone      TimeZone      @relation(fields: [timeZoneCode], references: [code])
+  currency      Currency      @relation(fields: [currencyCode], references: [code])
+  serviceAreas  ServiceArea[]
+  corridors     Corridor[]
+  distanceZones DistanceZone[]
+  operatingHours OperatingHours[]
+  policySets    PolicySet[]
+
+  @@unique([regionId, code])
+  @@map("city")
+}
+
+model ServiceArea {
+  id        String          @id @default(cuid())
+  cityId    String
+  code      String // e.g. "IDU"
+  name      String // e.g. "Idu Industrial"
+  type      ServiceAreaType @default(NEIGHBOURHOOD)
+  isActive  Boolean         @default(true)
+  createdAt DateTime        @default(now())
+
+  city City @relation(fields: [cityId], references: [id])
+
+  operatorServiceAreas   OperatorServiceArea[]
+  technicianServiceAreas TechnicianServiceArea[]
+
+  @@unique([cityId, code])
+  @@map("service_area")
+}
+
+model Corridor {
+  id          String  @id @default(cuid())
+  cityId      String
+  code        String // e.g. "AIRPORT_ROAD"
+  name        String
+  description String?
+  isActive    Boolean @default(true)
+  createdAt   DateTime @default(now())
+
+  city City @relation(fields: [cityId], references: [id])
+
+  @@unique([cityId, code])
+  @@map("corridor")
+}
+
+model DistanceZone {
+  id        String  @id @default(cuid())
+  cityId    String
+  code      String // e.g. "ZONE_1"
+  name      String
+  minKm     Decimal? @db.Decimal(8, 2)
+  maxKm     Decimal? @db.Decimal(8, 2)
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+
+  city City @relation(fields: [cityId], references: [id])
+
+  @@unique([cityId, code])
+  @@map("distance_zone")
+}
+
+model OperatingHours {
+  id            String  @id @default(cuid())
+  cityId        String
+  serviceAreaId String?
+  dayOfWeek     Int // 0=Sunday .. 6=Saturday
+  openMinute    Int // minutes from midnight
+  closeMinute   Int
+  isClosed      Boolean @default(false)
+
+  city City @relation(fields: [cityId], references: [id])
+
+  @@index([cityId, dayOfWeek])
+  @@map("operating_hours")
+}
+
+// ===========================================================================
+// Identity & access (brief §3, §10.2)
+// ===========================================================================
+
+model User {
+  id              String     @id @default(cuid())
+  phoneE164       String     @unique
+  phoneVerifiedAt DateTime?
+  email           String?    @unique
+  fullName        String
+  status          UserStatus @default(ACTIVE)
+  defaultOrgId    String?
+  lastLoginAt     DateTime?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  memberships    OrgMembership[]
+  roleAssignments RoleAssignment[]
+  authSessions   AuthSession[]
+
+  @@map("user")
+}
+
+model Organisation {
+  id                String           @id @default(cuid())
+  type              OrganisationType
+  name              String
+  countryId         String
+  cityId            String?
+  registrationNumber String?
+  taxId             String?
+  status            OrgStatus        @default(ACTIVE)
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  country        Country         @relation(fields: [countryId], references: [id])
+  memberships    OrgMembership[]
+  supplierProfile SupplierProfile?
+
+  @@index([type])
+  @@map("organisation")
+}
+
+model OrgMembership {
+  id             String              @id @default(cuid())
+  organisationId String
+  userId         String
+  status         OrgMembershipStatus @default(ACTIVE)
+  title          String?
+  createdAt      DateTime            @default(now())
+
+  organisation Organisation @relation(fields: [organisationId], references: [id])
+  user         User         @relation(fields: [userId], references: [id])
+
+  @@unique([organisationId, userId])
+  @@map("org_membership")
+}
+
+model RoleAssignment {
+  id             String   @id @default(cuid())
+  userId         String
+  organisationId String? // null => platform-scoped role
+  role           RoleCode
+  grantedById    String?
+  createdAt      DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([organisationId])
+  @@map("role_assignment")
+}
+
+model OtpChallenge {
+  id          String     @id @default(cuid())
+  phoneE164   String
+  codeHash    String
+  purpose     OtpPurpose @default(LOGIN)
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  attempts    Int        @default(0)
+  createdAt   DateTime   @default(now())
+
+  @@index([phoneE164, createdAt])
+  @@map("otp_challenge")
+}
+
+model AuthSession {
+  id               String    @id @default(cuid())
+  userId           String
+  refreshTokenHash String    @unique
+  userAgent        String?
+  ip               String?
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  lastUsedAt       DateTime?
+  createdAt        DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@map("auth_session")
+}
+
+// ===========================================================================
+// Suppliers & compliance (brief §4.2, §10.3)
+// ===========================================================================
+
+model SupplierProfile {
+  id             String             @id @default(cuid())
+  organisationId String             @unique
+  displayName    String
+  type           SupplierType
+  status         VerificationStatus @default(DRAFT)
+  primaryCityId  String?
+  verifiedAt     DateTime?
+  verifiedById   String?
+  notes          String?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+
+  organisation     Organisation     @relation(fields: [organisationId], references: [id])
+  documents        ComplianceDocument[]
+  machines         Machine[]
+  operatorProfiles OperatorProfile[]
+  lowbedVehicles   LowbedVehicle[]
+  technicianProfiles TechnicianProfile[]
+
+  @@index([status])
+  @@map("supplier_profile")
+}
+
+model ComplianceDocument {
+  id            String               @id @default(cuid())
+  supplierProfileId String
+  docCode       String // references DocumentRequirement.code
+  number        String?
+  issuedAt      DateTime?
+  expiresAt     DateTime?
+  assetId       String?
+  status        DocumentReviewStatus @default(PENDING)
+  reviewedById  String?
+  reviewedAt    DateTime?
+  rejectionReason String?
+  createdAt     DateTime             @default(now())
+
+  supplierProfile SupplierProfile @relation(fields: [supplierProfileId], references: [id])
+  asset           Asset?          @relation(fields: [assetId], references: [id])
+
+  @@index([supplierProfileId, status])
+  @@map("compliance_document")
+}
+
+// ===========================================================================
+// Catalogue — data-driven (brief §10.5)
+// ===========================================================================
+
+model MachineCategory {
+  id          String  @id @default(cuid())
+  code        String  @unique // e.g. "EXCAVATOR"
+  name        String
+  description String?
+  sortOrder   Int     @default(0)
+  isActive    Boolean @default(true)
+
+  classes          MachineClass[]
+  specDefinitions  SpecDefinition[]
+  machines         Machine[]
+
+  @@map("machine_category")
+}
+
+model MachineClass {
+  id         String  @id @default(cuid())
+  categoryId String
+  code       String // e.g. "20T"
+  name       String // e.g. "20-ton class"
+  tonnageMin Decimal? @db.Decimal(6, 2)
+  tonnageMax Decimal? @db.Decimal(6, 2)
+  sortOrder  Int      @default(0)
+  isActive   Boolean  @default(true)
+
+  category MachineCategory @relation(fields: [categoryId], references: [id])
+  machines Machine[]
+  operatorCompetencies OperatorMachineClass[]
+
+  @@unique([categoryId, code])
+  @@map("machine_class")
+}
+
+model AttachmentType {
+  id          String  @id @default(cuid())
+  code        String  @unique // e.g. "BREAKER"
+  name        String
+  description String?
+  isActive    Boolean @default(true)
+
+  machineAttachments MachineAttachment[]
+
+  @@map("attachment_type")
+}
+
+model SpecDefinition {
+  id           String       @id @default(cuid())
+  categoryId   String?
+  code         String       @unique // e.g. "BUCKET_CAPACITY_M3"
+  name         String
+  unit         String?
+  dataType     SpecDataType
+  enumOptions  Json?
+  isRequired   Boolean      @default(false)
+  sortOrder    Int          @default(0)
+
+  category MachineCategory? @relation(fields: [categoryId], references: [id])
+  values   MachineSpecValue[]
+
+  @@map("spec_definition")
+}
+
+model DocumentRequirement {
+  id                  String        @id @default(cuid())
+  scope               DocumentScope
+  code                String // e.g. "CAC_CERTIFICATE"
+  name                String
+  description         String?
+  isRequired          Boolean       @default(true)
+  appliesToCategoryId String?
+  sortOrder           Int           @default(0)
+
+  @@unique([scope, code])
+  @@map("document_requirement")
+}
+
+// ===========================================================================
+// Machines & attachments (brief §4.2)
+// ===========================================================================
+
+model Machine {
+  id                 String               @id @default(cuid())
+  supplierProfileId  String
+  categoryId         String
+  classId            String
+  title              String
+  description        String?
+  year               Int?
+  serialNumber       String?
+  status             MachineListingStatus @default(DRAFT)
+  operatorLockRule   OperatorLockRule     @default(NONE)
+  minRentalDays      Int                  @default(1)
+  primaryCityId      String?
+  currentServiceAreaId String?
+  publishedAt        DateTime?
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  supplierProfile    SupplierProfile      @relation(fields: [supplierProfileId], references: [id])
+  category           MachineCategory      @relation(fields: [categoryId], references: [id])
+  class              MachineClass         @relation(fields: [classId], references: [id])
+  attachments        MachineAttachment[]
+  specValues         MachineSpecValue[]
+  photos             MachinePhoto[]
+  rateCards          MachineRateCard[]
+  availabilityBlocks MachineAvailabilityBlock[]
+
+  @@index([status, primaryCityId])
+  @@index([categoryId, classId])
+  @@map("machine")
+}
+
+model MachineAttachment {
+  id                    String  @id @default(cuid())
+  machineId             String
+  attachmentTypeId      String
+  surchargePerDayMinor  BigInt?
+  isIncluded            Boolean @default(false)
+
+  machine        Machine        @relation(fields: [machineId], references: [id])
+  attachmentType AttachmentType @relation(fields: [attachmentTypeId], references: [id])
+
+  @@unique([machineId, attachmentTypeId])
+  @@map("machine_attachment")
+}
+
+model MachineSpecValue {
+  id               String   @id @default(cuid())
+  machineId        String
+  specDefinitionId String
+  valueText        String?
+  valueNumber      Decimal? @db.Decimal(18, 4)
+  valueBool        Boolean?
+
+  machine        Machine        @relation(fields: [machineId], references: [id])
+  specDefinition SpecDefinition @relation(fields: [specDefinitionId], references: [id])
+
+  @@unique([machineId, specDefinitionId])
+  @@map("machine_spec_value")
+}
+
+model MachinePhoto {
+  id        String  @id @default(cuid())
+  machineId String
+  assetId   String
+  caption   String?
+  sortOrder Int     @default(0)
+
+  machine Machine @relation(fields: [machineId], references: [id])
+  asset   Asset   @relation(fields: [assetId], references: [id])
+
+  @@map("machine_photo")
+}
+
+model MachineRateCard {
+  id               String   @id @default(cuid())
+  machineId        String
+  currencyCode     String
+  dailyRateMinor   BigInt
+  weeklyRateMinor  BigInt?
+  monthlyRateMinor BigInt?
+  minRentalDays    Int      @default(1)
+  effectiveFrom    DateTime
+  effectiveTo      DateTime?
+  createdById      String?
+  createdAt        DateTime @default(now())
+
+  machine Machine @relation(fields: [machineId], references: [id])
+
+  @@index([machineId, effectiveFrom])
+  @@map("machine_rate_card")
+}
+
+model MachineAvailabilityBlock {
+  id          String             @id @default(cuid())
+  machineId   String
+  startAt     DateTime
+  endAt       DateTime
+  reason      String?
+  source      AvailabilitySource @default(MANUAL)
+  createdById String?
+  createdAt   DateTime           @default(now())
+
+  machine Machine @relation(fields: [machineId], references: [id])
+
+  @@index([machineId, startAt, endAt])
+  @@map("machine_availability_block")
+}
+
+// ===========================================================================
+// Operators, lowbeds & technicians (brief §3, §4.2)
+// ===========================================================================
+
+model OperatorProfile {
+  id                     String             @id @default(cuid())
+  supplierProfileId      String?
+  userId                 String?
+  fullName               String
+  phoneE164              String
+  status                 VerificationStatus @default(DRAFT)
+  ownerLockedBySupplierId String?
+  primaryCityId          String?
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+
+  supplierProfile SupplierProfile?        @relation(fields: [supplierProfileId], references: [id])
+  credentials     OperatorCredential[]
+  serviceAreas    OperatorServiceArea[]
+  competencies    OperatorMachineClass[]
+  rates           OperatorRate[]
+
+  @@index([status])
+  @@map("operator_profile")
+}
+
+model OperatorCredential {
+  id                String               @id @default(cuid())
+  operatorProfileId String
+  credentialType    String // e.g. "HEAVY_EQUIPMENT_LICENCE"
+  number            String?
+  issuedBy          String?
+  issuedAt          DateTime?
+  expiresAt         DateTime?
+  assetId           String?
+  status            DocumentReviewStatus @default(PENDING)
+  createdAt         DateTime             @default(now())
+
+  operatorProfile OperatorProfile @relation(fields: [operatorProfileId], references: [id])
+  asset           Asset?          @relation(fields: [assetId], references: [id])
+
+  @@map("operator_credential")
+}
+
+model OperatorServiceArea {
+  operatorProfileId String
+  serviceAreaId     String
+
+  operatorProfile OperatorProfile @relation(fields: [operatorProfileId], references: [id])
+  serviceArea     ServiceArea     @relation(fields: [serviceAreaId], references: [id])
+
+  @@id([operatorProfileId, serviceAreaId])
+  @@map("operator_service_area")
+}
+
+model OperatorMachineClass {
+  operatorProfileId String
+  classId           String
+
+  operatorProfile OperatorProfile @relation(fields: [operatorProfileId], references: [id])
+  class           MachineClass    @relation(fields: [classId], references: [id])
+
+  @@id([operatorProfileId, classId])
+  @@map("operator_machine_class")
+}
+
+model OperatorRate {
+  id                String    @id @default(cuid())
+  operatorProfileId String
+  currencyCode      String
+  dailyRateMinor    BigInt
+  effectiveFrom     DateTime
+  effectiveTo       DateTime?
+  createdById       String?
+  createdAt         DateTime  @default(now())
+
+  operatorProfile OperatorProfile @relation(fields: [operatorProfileId], references: [id])
+
+  @@index([operatorProfileId, effectiveFrom])
+  @@map("operator_rate")
+}
+
+model LowbedVehicle {
+  id                String             @id @default(cuid())
+  supplierProfileId String
+  plateNumber       String             @unique
+  payloadTons       Decimal            @db.Decimal(6, 2)
+  status            VerificationStatus @default(DRAFT)
+  primaryCityId     String?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  supplierProfile SupplierProfile          @relation(fields: [supplierProfileId], references: [id])
+  availability    LowbedAvailabilityBlock[]
+  rates           LowbedRateCard[]
+
+  @@map("lowbed_vehicle")
+}
+
+model LowbedAvailabilityBlock {
+  id              String             @id @default(cuid())
+  lowbedVehicleId String
+  startAt         DateTime
+  endAt           DateTime
+  reason          String?
+  source          AvailabilitySource @default(MANUAL)
+  createdById     String?
+  createdAt       DateTime           @default(now())
+
+  lowbedVehicle LowbedVehicle @relation(fields: [lowbedVehicleId], references: [id])
+
+  @@index([lowbedVehicleId, startAt, endAt])
+  @@map("lowbed_availability_block")
+}
+
+model LowbedRateCard {
+  id                String   @id @default(cuid())
+  cityId            String
+  lowbedVehicleId   String?
+  fromDistanceZoneId String?
+  toDistanceZoneId  String?
+  currencyCode      String
+  baseMinor         BigInt
+  perKmMinor        BigInt?
+  perTonMinor       BigInt?
+  effectiveFrom     DateTime
+  effectiveTo       DateTime?
+  createdById       String?
+  createdAt         DateTime @default(now())
+
+  lowbedVehicle LowbedVehicle? @relation(fields: [lowbedVehicleId], references: [id])
+
+  @@index([cityId, effectiveFrom])
+  @@map("lowbed_rate_card")
+}
+
+model TechnicianProfile {
+  id                String             @id @default(cuid())
+  supplierProfileId String?
+  userId            String?
+  fullName          String
+  phoneE164         String
+  status            VerificationStatus @default(DRAFT)
+  primaryCityId     String?
+  pdiFeeMinor       BigInt?
+  createdAt         DateTime           @default(now())
+
+  supplierProfile SupplierProfile?        @relation(fields: [supplierProfileId], references: [id])
+  serviceAreas    TechnicianServiceArea[]
+
+  @@map("technician_profile")
+}
+
+model TechnicianServiceArea {
+  technicianProfileId String
+  serviceAreaId       String
+
+  technicianProfile TechnicianProfile @relation(fields: [technicianProfileId], references: [id])
+  serviceArea       ServiceArea       @relation(fields: [serviceAreaId], references: [id])
+
+  @@id([technicianProfileId, serviceAreaId])
+  @@map("technician_service_area")
+}
+
+// ===========================================================================
+// Configurable pricing & policy (brief §6)
+// ===========================================================================
+
+model PolicyKey {
+  id               String          @id @default(cuid())
+  key              String          @unique // e.g. "CUSTOMER_CONVENIENCE_FEE_PCT"
+  domain           String // e.g. "PRICING" | "BOOKING" | "PAYOUT"
+  valueType        PolicyValueType
+  description      String?
+  defaultValueJson Json
+  minJson          Json?
+  maxJson          Json?
+  isActive         Boolean         @default(true)
+
+  @@map("policy_key")
+}
+
+model PolicySet {
+  id            String           @id @default(cuid())
+  cityId        String?
+  name          String
+  version       Int
+  status        PolicySetStatus  @default(DRAFT)
+  currencyCode  String
+  effectiveFrom DateTime
+  effectiveTo   DateTime?
+  createdById   String?
+  notes         String?
+  createdAt     DateTime         @default(now())
+
+  city  City?        @relation(fields: [cityId], references: [id])
+  rules PolicyRule[]
+
+  @@unique([cityId, name, version])
+  @@index([status])
+  @@map("policy_set")
+}
+
+model PolicyRule {
+  id          String  @id @default(cuid())
+  policySetId String
+  key         String // references PolicyKey.key
+  valueJson   Json
+  description String?
+
+  policySet PolicySet @relation(fields: [policySetId], references: [id])
+
+  @@unique([policySetId, key])
+  @@map("policy_rule")
+}
+
+// ===========================================================================
+// Site locations (customer delivery sites)
+// ===========================================================================
+
+model SiteLocation {
+  id            String   @id @default(cuid())
+  organisationId String?
+  createdById   String
+  label         String
+  addressLine   String
+  serviceAreaId String?
+  cityId        String
+  latitude      Decimal? @db.Decimal(9, 6)
+  longitude     Decimal? @db.Decimal(9, 6)
+  accessNotes   String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  @@index([cityId])
+  @@map("site_location")
+}
+
+// ===========================================================================
+// Notifications (brief §7, §10.3)
+// ===========================================================================
+
+model NotificationTemplate {
+  id       String              @id @default(cuid())
+  key      String
+  channel  NotificationChannel
+  subject  String?
+  body     String
+  isActive Boolean             @default(true)
+
+  @@unique([key, channel])
+  @@map("notification_template")
+}
+
+model Notification {
+  id            String              @id @default(cuid())
+  channel       NotificationChannel
+  templateKey   String?
+  toAddress     String
+  subject       String?
+  body          String
+  status        NotificationStatus  @default(QUEUED)
+  payloadJson   Json?
+  relatedType   String?
+  relatedId     String?
+  sentAt        DateTime?
+  failureReason String?
+  createdAt     DateTime            @default(now())
+
+  @@index([status, createdAt])
+  @@index([relatedType, relatedId])
+  @@map("notification")
+}
+
+// ===========================================================================
+// Audit & analytics (brief §10.6, §10.7)
+// ===========================================================================
+
+model AuditEvent {
+  id             String              @id @default(cuid())
+  actorUserId    String?
+  organisationId String?
+  action         String // e.g. "machine.published"
+  entityType     String // e.g. "Machine"
+  entityId       String
+  beforeJson     Json?
+  afterJson      Json?
+  reason         String?
+  sourceChannel  AuditSourceChannel  @default(API)
+  requestId      String?
+  ip             String?
+  userAgent      String?
+  createdAt      DateTime            @default(now())
+
+  @@index([entityType, entityId])
+  @@index([actorUserId, createdAt])
+  @@index([action, createdAt])
+  @@map("audit_event")
+}
+
+model AnalyticsEvent {
+  id             String   @id @default(cuid())
+  event          String // e.g. "quote_generated"
+  actorUserId    String?
+  organisationId String?
+  cityId         String?
+  propertiesJson Json?
+  occurredAt     DateTime @default(now())
+  createdAt      DateTime @default(now())
+
+  @@index([event, occurredAt])
+  @@map("analytics_event")
+}
+
+/// Guards against duplicate processing of payment webhooks and any other
+/// at-least-once delivery. Uniqueness is on (scope, key).
+model IdempotencyKey {
+  id           String   @id @default(cuid())
+  scope        String // e.g. "paystack.webhook"
+  key          String // provider event id / client-supplied key
+  requestHash  String?
+  responseJson Json?
+  createdAt    DateTime @default(now())
+
+  @@unique([scope, key])
+  @@map("idempotency_key")
+}
+
+// ===========================================================================
+// Media
+// ===========================================================================
+
+model Asset {
+  id           String    @id @default(cuid())
+  kind         AssetKind
+  storageKey   String    @unique
+  fileName     String
+  mimeType     String
+  sizeBytes    BigInt
+  checksum     String?
+  uploadedById String?
+  createdAt    DateTime  @default(now())
+
+  machinePhotos        MachinePhoto[]
+  complianceDocuments  ComplianceDocument[]
+  operatorCredentials  OperatorCredential[]
+
+  @@map("asset")
+}
+
+// ===========================================================================
+// Enums
+// ===========================================================================
+
+enum OrganisationType {
+  INDIVIDUAL
+  CONTRACTOR
+  SUPPLIER
+  PLATFORM
+}
+
+enum OrgStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum OrgMembershipStatus {
+  INVITED
+  ACTIVE
+  SUSPENDED
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum RoleCode {
+  SUPER_ADMIN
+  OPERATIONS_AGENT
+  FINANCE_ADMIN
+  COMPLIANCE_ADMIN
+  COMPANY_ADMIN
+  CUSTOMER
+  MACHINE_OWNER
+  OPERATOR
+  LOWBED_PROVIDER
+  PDI_TECHNICIAN
+}
+
+enum OtpPurpose {
+  LOGIN
+  PHONE_VERIFY
+}
+
+enum SupplierType {
+  MACHINE_OWNER
+  LOWBED_OPERATOR
+  OPERATOR_AGENCY
+  PDI_PROVIDER
+  TURNKEY
+}
+
+enum VerificationStatus {
+  DRAFT
+  PENDING_VERIFICATION
+  VERIFIED
+  REJECTED
+  SUSPENDED
+}
+
+enum DocumentReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+}
+
+enum MachineListingStatus {
+  DRAFT
+  PENDING_VERIFICATION
+  PUBLISHED
+  SUSPENDED
+  RETIRED
+}
+
+enum OperatorLockRule {
+  NONE
+  OWNER_MANDATED
+  PLATFORM_REQUIRED
+}
+
+enum AvailabilitySource {
+  MANUAL
+  BOOKING_HOLD
+  MAINTENANCE
+}
+
+enum SpecDataType {
+  NUMBER
+  TEXT
+  BOOLEAN
+  ENUM
+}
+
+enum DocumentScope {
+  SUPPLIER
+  MACHINE
+  OPERATOR
+  LOWBED
+  TECHNICIAN
+}
+
+enum ServiceAreaType {
+  NEIGHBOURHOOD
+  CORRIDOR_YARD
+  INDUSTRIAL_PARK
+  OTHER
+}
+
+enum PolicySetStatus {
+  DRAFT
+  ACTIVE
+  RETIRED
+}
+
+enum PolicyValueType {
+  NUMBER
+  PERCENTAGE
+  BOOLEAN
+  STRING
+  JSON
+}
+
+enum AuditSourceChannel {
+  WEB
+  WHATSAPP
+  SMS
+  EMAIL
+  API
+  SYSTEM
+}
+
+enum NotificationChannel {
+  WHATSAPP
+  SMS
+  EMAIL
+  IN_APP
+}
+
+enum NotificationStatus {
+  QUEUED
+  SENT
+  FAILED
+  DELIVERED
+}
+
+enum AssetKind {
+  PHOTO
+  VIDEO
+  DOCUMENT
+}
