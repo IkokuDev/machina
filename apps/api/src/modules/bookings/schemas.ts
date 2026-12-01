@@ -78,6 +78,31 @@ export const dailyCheckInSchema = z.object({
   clientGeneratedId: z.string().max(120).optional(),
 });
 
+/**
+ * Offline sync batch (Workstream J). Deliberately loose: a single bad item must
+ * be reported back per-item, never fail the whole batch with a 422. The strict
+ * per-item rules live in `lib/offline` so the online and offline paths agree.
+ */
+export const checkInSyncItemSchema = z
+  .object({
+    clientGeneratedId: z.string().max(120).nullish(),
+    occurredOn: z.union([z.string(), z.date()]).nullish(),
+    status: z.string().max(40).nullish(),
+    hoursWorked: z.union([z.string(), z.number()]).nullish(),
+    hourMeterReading: z.union([z.string(), z.number()]).nullish(),
+    standbyReason: z.string().max(500).nullish(),
+    breakdownNote: z.string().max(500).nullish(),
+    notes: z.string().max(1000).nullish(),
+    photoAssetId: z.string().nullish(),
+    clientSubmittedAt: z.union([z.string(), z.date()]).nullish(),
+  })
+  .passthrough();
+
+export const syncCheckInsSchema = z.object({
+  items: z.array(checkInSyncItemSchema).min(1).max(60),
+  sourceChannel: z.string().max(40).optional(),
+});
+
 export const breakdownSchema = z.object({
   occurredAt: z.coerce.date(),
   category: z.string().max(80).optional(),

@@ -66,6 +66,15 @@ export default function BookPage() {
   const [platformOperatorId, setPlatformOperatorId] = useState("");
   const [customerOperator, setCustomerOperator] = useState({ fullName: "", phone: "", licenceNumber: "" });
 
+  const [siteQuery, setSiteQuery] = useState("");
+  const [site, setSite] = useState<{
+    latitude: number;
+    longitude: number;
+    label: string;
+    serviceArea: string | null;
+  } | null>(null);
+  const [manualDistanceKm, setManualDistanceKm] = useState("");
+
   const [includeLowbed, setIncludeLowbed] = useState(false);
   const [lowbedVehicleId, setLowbedVehicleId] = useState("");
   const [includePdi, setIncludePdi] = useState(false);
@@ -152,6 +161,28 @@ export default function BookPage() {
     return null;
   }
 
+  async function locateSite() {
+    const query = siteQuery.trim();
+    if (query.length < 3) {
+      setError("Enter a delivery address to locate (at least 3 characters)");
+      return;
+    }
+    await run(async () => {
+      const res = await api.geocode(query, defaultCityCode);
+      if (!res.match) {
+        setSite(null);
+        setError("Could not locate that address — check the spelling or enter a manual distance below.");
+        return;
+      }
+      setSite({
+        latitude: res.match.latitude,
+        longitude: res.match.longitude,
+        label: res.match.name,
+        serviceArea: res.serviceArea?.area.name ?? null,
+      });
+    });
+  }
+
   async function getQuote() {
     const problem = validate();
     if (problem) {
@@ -172,6 +203,12 @@ export default function BookPage() {
         includeLowbed,
         lowbedVehicleId: includeLowbed ? lowbedVehicleId || null : null,
         includePdi,
+        // Site pinning (Workstream E): coordinates drive the mobilisation distance
+        // + distance zone; a manual distance overrides the provider estimate.
+        siteAddress: siteQuery.trim() || (site?.label ?? null),
+        siteLatitude: site?.latitude ?? null,
+        siteLongitude: site?.longitude ?? null,
+        manualDistanceKm: manualDistanceKm.trim() ? Number(manualDistanceKm) : null,
       });
       setQuote(updated);
       setBooking(null);
@@ -254,6 +291,48 @@ export default function BookPage() {
             <input id="end" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
           </div>
         </div>
+      </div>
+
+      <div className="card">
+        <h2>1b · Delivery site (optional)</h2>
+        <p className="hint">
+          Pin the worksite so mobilisation distance (and any distance-based flatbed pricing) can be computed.
+        </p>
+        <label htmlFor="site">Delivery address</label>
+        <div className="field-row">
+          <div>
+            <input
+              id="site"
+              value={siteQuery}
+              onChange={(e) => setSiteQuery(e.target.value)}
+              placeholder="e.g. Idu Industrial District, Abuja"
+            />
+          </div>
+          <div style={{ alignSelf: "flex-end" }}>
+            <button type="button" onClick={locateSite} disabled={busy}>
+              {busy ? "Working…" : "Locate"}
+            </button>
+          </div>
+        </div>
+        {site ? (
+          <p className="hint">
+            Pinned {site.label} ({site.latitude.toFixed(5)}, {site.longitude.toFixed(5)})
+            {site.serviceArea ? ` · service area: ${site.serviceArea}` : ""}.
+          </p>
+        ) : (
+          <p className="hint">Not pinned yet — leave blank if mobilisation is not distance-priced.</p>
+        )}
+
+        <label htmlFor="manual-distance">Manual distance override (km)</label>
+        <input
+          id="manual-distance"
+          type="number"
+          min="1"
+          step="0.1"
+          value={manualDistanceKm}
+          onChange={(e) => setManualDistanceKm(e.target.value)}
+          placeholder="Leave blank to use the provider estimate"
+        />
       </div>
 
       <div className="card">
@@ -384,6 +463,15 @@ export default function BookPage() {
               <div className="row"><span className="k">Convenience fee</span><span>{naira(quote.pricing.customerFeeMinor)}</span></div>
               <div className="row"><span className="k"><b>Total due</b></span><span><b>{naira(quote.pricing.customerTotalMinor)}</b></span></div>
               <div className="row"><span className="k">Security deposit (held)</span><span>{naira(quote.pricing.depositMinor)}</span></div>
+              {quote.configuration.distanceKm ? (
+                <div className="row">
+                  <span className="k">Mobilisation distance</span>
+                  <span>
+                    {quote.configuration.distanceKm} km
+                    {quote.configuration.distanceSource === "MANUAL" ? " (manual)" : ""}
+                  </span>
+                </div>
+              ) : null}
               <p className="hint">Priced with policy version {quote.policyVersion ?? "—"}. No hidden charges.</p>
 
               {!quote.hold ? (

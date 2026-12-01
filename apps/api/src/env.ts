@@ -61,6 +61,13 @@ const envSchema = z.object({
   TWILIO_WHATSAPP_FROM: z.string().optional(),
   TWILIO_SMS_FROM: z.string().optional(),
 
+  // Low-bandwidth / offline check-in (Workstream J). A synced check-in whose
+  // device capture time predates its arrival by more than this window is
+  // flagged `lateSync` for review. The inbound SMS webhook is HMAC-SHA256
+  // signed over the raw body with this secret when it is set.
+  CHECKIN_LATE_SYNC_HOURS: z.coerce.number().int().nonnegative().default(24),
+  SMS_WEBHOOK_SECRET: z.string().optional(),
+
   PAYMENTS_PROVIDER: z.enum(["paystack", "mock"]).default("mock"),
   PAYSTACK_SECRET_KEY: z.string().optional(),
   PAYSTACK_PUBLIC_KEY: z.string().optional(),
@@ -89,6 +96,15 @@ const envSchema = z.object({
   METRICS_TOKEN: z.string().optional(),
   ALERT_WEBHOOK_URL: z.string().url().optional(),
   ALERT_WEBHOOK_SECRET: z.string().optional(),
+
+  // Geospatial (Workstream E). `manual` is fully offline (database gazetteer +
+  // haversine routing); `google`/`mapbox` call a live provider when a key is set
+  // and fall back to the offline estimate otherwise. GEO_ROAD_FACTOR scales the
+  // straight-line distance to approximate driving distance for the manual driver.
+  GEO_PROVIDER: z.enum(["manual", "google", "mapbox"]).default("manual"),
+  GOOGLE_MAPS_API_KEY: z.string().optional(),
+  MAPBOX_ACCESS_TOKEN: z.string().optional(),
+  GEO_ROAD_FACTOR: z.coerce.number().positive().default(1.3),
 
   // Background jobs (Workstream B). Set JOBS_WORKER_ENABLED=false to run the
   // API without an embedded worker (e.g. when a dedicated worker process runs).
@@ -176,6 +192,14 @@ if (
 if (isDeployed && env.STORAGE_SCANNER === "none") {
   warnings.push("STORAGE_SCANNER=none disables malware scanning; enable it for production");
 }
+// Geospatial: a selected live provider without its credential silently degrades
+// to the offline estimate. Fatal when deployed, a warning locally.
+if (env.GEO_PROVIDER === "google" && !env.GOOGLE_MAPS_API_KEY) {
+  providerTarget.push("GOOGLE_MAPS_API_KEY is required when GEO_PROVIDER=google");
+}
+if (env.GEO_PROVIDER === "mapbox" && !env.MAPBOX_ACCESS_TOKEN) {
+  providerTarget.push("MAPBOX_ACCESS_TOKEN is required when GEO_PROVIDER=mapbox");
+}
 // Observability: an unauthenticated `/metrics` is a minor information leak, and
 // an unsigned alert webhook can be spoofed. Both are warnings, not fatal, so a
 // pilot is not blocked, but they are surfaced loudly.
@@ -184,6 +208,12 @@ if (isDeployed && env.METRICS_ENABLED && !env.METRICS_TOKEN) {
 }
 if (env.ALERT_WEBHOOK_URL && !env.ALERT_WEBHOOK_SECRET) {
   warnings.push("ALERT_WEBHOOK_SECRET is unset; alert deliveries are not signed");
+}
+// Low-bandwidth SMS fallback writes check-ins from an unauthenticated caller. With
+// no secret the route refuses all traffic rather than trust it, so this is a
+// "feature off" warning rather than a hole.
+if (!env.SMS_WEBHOOK_SECRET) {
+  warnings.push("SMS_WEBHOOK_SECRET is unset; the inbound SMS check-in webhook is disabled");
 }
 
 if (warnings.length > 0) {

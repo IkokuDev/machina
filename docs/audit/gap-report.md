@@ -103,13 +103,13 @@ Exists but does not yet meet the brief. Extend in place; do not rewrite.
 | Notifications | WhatsApp + SMS via Twilio/console | Email adapter + `IN_APP`; delivery status tracking; template versioning (B/C) |
 | Background work | none — hold/quote expiry is passive, reminders not sent | durable job system + worker + admin job view (B) — **shipped (see §7)** |
 | Admin command centre | basic `/ops`, `/dashboard` pages | full exception-first workstations: ops overview, booking workspace, supplier/compliance, finance, configuration (D) — **shipped (see §7)** |
-| Geospatial | city/site lat·lng columns exist, unused | address search, geocode, pin, distance, service-area membership, zone/lowbed pricing, provider adapter + manual override (E) |
+| Geospatial | city/site lat·lng columns exist, unused | address search, geocode, pin, distance, service-area membership, zone/lowbed pricing, provider adapter + manual override (E) — **shipped (see §7)** |
 | Reconciliation | report view only; "discrepancy" = negative escrow balance | scheduled reconciliation job, provider-vs-ledger comparison, exception queue (B/F) — **shipped (see §7)** |
 | Payouts/refunds | single-control release; approval fields exist but unused | approval thresholds + dual control for large refunds / manual releases / payout overrides (F) — **shipped (see §7)** |
-| Observability | structured logs only | error tracking, metrics (queue depth, webhook health, upload failures, latency), dashboards, alerting, severity/on-call (H) |
-| Feature flags | none | env/org/corridor/percentage flags with audit + emergency disable (I) |
-| Low-bandwidth | `syncState` + `clientGeneratedId` columns exist | offline client, save-and-retry, draft persistence, idempotent sync, SMS fallback (J) |
-| Pilot tooling | none | SOPs, checklists, support scripts, intake form, scorecard, pilot controls (K) |
+| Observability | structured logs only | error tracking, metrics (queue depth, webhook health, upload failures, latency), dashboards, alerting, severity/on-call (H) — **shipped except error-tracking backend/tracing/on-call (see §7)** |
+| Feature flags | none | env/org/corridor/percentage flags with audit + emergency disable (I) — **shipped (see §7)** |
+| Low-bandwidth | `syncState` + `clientGeneratedId` columns exist | offline client, save-and-retry, draft persistence, idempotent sync, SMS fallback (J) — **shipped (see §7)** |
+| Pilot tooling | none | SOPs, checklists, support scripts, intake form, scorecard, pilot controls (K) — **shipped (see §7)** |
 | Performance | many list endpoints unpaginated | indexes, pagination everywhere, caching, load tests, archival (L) |
 | Test layers | unit (4) + 1 e2e happy path | integration tests, failure-path e2e (G) — **shipped (see §7)** |
 | CI/CD | none | pipeline: lint/type/unit/integration/build/security/migration/e2e + staging→prod (G) — **CI shipped; CD documented (see §7)** |
@@ -156,14 +156,21 @@ Nothing exists yet; build in priority order.
 - **Workstream D** — admin command centre application.
   ✅ **Delivered** — see [admin-command-centre.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/admin-command-centre.md).
 - **Workstream E** — map/geospatial adapter, distance + zone pricing.
+  ✅ **Delivered** — see [geospatial.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/geospatial.md); live-provider integration tests + zone-specific rate cards deferred.
 - **Workstream F** — reconciliation engine, dual control, immutable finance audit.
   ✅ **Delivered** — see [finance-hardening.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/finance-hardening.md).
 - **Workstream G** — CI/CD pipeline; integration + failure-path e2e; security scan.
   ✅ **Delivered** — see [ci-cd.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/ci-cd.md).
 - **Workstream H** — error tracking, metrics, alerting, incident response.
-- **Workstream I** — feature flags with scoping + audit.
+  ✅ **Delivered** — see [observability.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/observability.md); error-tracking backend, tracing and on-call rotation deferred.
+- **Workstream I** — feature flags with scoping + audit. → **Delivered** — see
+  [feature-flags.md](../operations/feature-flags.md). Code-declared registry + DB
+  rows, scoped overrides, percentage rollout, kill switch, platform-staff admin
+  API and `/ops/flags` console; `geo.live_provider` wired as the first gated change.
 - **Workstream J** — offline/retry client behaviour.
+  ✅ **Delivered** — see [offline-and-sms.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/offline-and-sms.md); service-worker background sync, offline photo capture and GPS tagging deferred.
 - **Workstream K** — pilot SOPs, checklists, controls, scorecard.
+  ✅ **Delivered** — see [pilot-runbook.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/pilot-runbook.md); scheduled scorecard digest deferred.
 - **Workstream L** — pagination, caching, load tests, archival.
 - **Expansion §19** — API versioning + OpenAPI; org multi-user/projects; city-scoped reports.
 
@@ -182,11 +189,11 @@ reordering found — foundations for A/B/C already exist).
 | 4 | **D** Admin command centre | ops overview + booking workspace + supplier/compliance queues + finance + config | B, C, F |
 | 5 | **F** Payment/ledger hardening | reconciliation job + dual control + amount bounds | B |
 | 6 | **G** Tests + CI/CD | integration + failure-path e2e; pipeline | A–F |
-| 7 | **H** Observability | error tracking + metrics + alerts | A, B |
-| 8 | **E** Maps/geospatial | provider adapter + distance + zone pricing + manual override | A, D |
-| 9 | **I** Feature flags | flag model + evaluation + audit | A, D |
-| 10 | **J** Low-bandwidth | offline check-in + retry + draft | C, I |
-| 11 | **K** Pilot tooling | SOPs, checklists, controls, scorecard | D, F |
+| 7 | **H** Observability | error tracking + metrics + alerts | A, B | ✅ shipped |
+| 8 | **E** Maps/geospatial | provider adapter + distance + zone pricing + manual override | A, D | ✅ shipped |
+| 9 | **I** Feature flags | flag model + evaluation + audit | A, D | ✅ shipped |
+| 10 | **J** Low-bandwidth | offline check-in + retry + draft | C, I | ✅ shipped |
+| 11 | **K** Pilot tooling | SOPs, checklists, controls, scorecard | D, F | ✅ shipped |
 | 12 | **L** Performance | pagination, indexes, caching, load tests | all |
 
 ---
@@ -373,3 +380,289 @@ analytics + tests + docs + migration/rollback).
   deferred), coverage threshold. See `ci-cd.md`.
 - **Requires human validation** — the CI host/registry choice before CD can be
   automated.
+
+### Workstream H — observability ✅
+
+- **DB** — none. Metrics are derived at scrape/board time from live tables
+  (`background_job`) and in-process counters, so every figure stays traceable to
+  its rows (no cached/estimated series).
+- **Backend** — `apps/api/src/lib/metrics/registry.ts` (dependency-free
+  Prometheus-format `Counter` / `Gauge` / `Histogram` + `MetricsRegistry`),
+  `lib/metrics/index.ts` (the platform metric set + `ratePct` /
+  `histogramQuantile` helpers), `plugins/metrics.ts` (`app.metrics` decorator +
+  `onResponse` HTTP latency/error instrumentation), and
+  `modules/observability/service.ts` (`ALERT_THRESHOLDS`, `observabilitySignals`,
+  `refreshQueueGauges`, `evaluateAndDispatchAlerts`).
+- **Metrics** — `abuja_http_requests_total`, `abuja_http_request_duration_seconds`
+  (histogram), `abuja_http_errors_total`, `abuja_webhook_events_total`,
+  `abuja_upload_attempts_total`, `abuja_jobs_processed_total`,
+  `abuja_queue_depth`. HTTP series label by **route pattern**
+  (`request.routeOptions.url`), never the resolved path; unmatched routes collapse
+  to `unmatched` (cardinality guard).
+- **API** — `GET /metrics` (Prometheus text; optional bearer via `METRICS_TOKEN`);
+  `GET /v1/admin/observability` (severity-scored board, 7 signals + summary).
+  Board is gated on `isPlatformStaff` **plus** `observability:read`.
+- **Jobs** — recurring `alerts.evaluate` (every 5 min) scores the board and,
+  when any signal is critical, records the `observability.alert_fired` audit
+  event and POSTs to `ALERT_WEBHOOK_URL` with an
+  `x-alert-signature` HMAC-SHA256 header (`ALERT_WEBHOOK_SECRET`). The handler
+  never throws — a dead on-call sink cannot dead-letter the queue.
+- **Signals** — queue pending, dead-letter count, HTTP error rate, upload reject
+  rate, webhook reject rate, p95 latency of the board's own request window, and
+  job failure rate, each scored `ok` / `warning` / `critical`.
+- **Instrumented call sites** — `plugins/errors.ts` (every error branch counts
+  into `http_errors`), `modules/payments/routes.ts` (webhook outcomes:
+  `signature_rejected` / `no_reference` / `duplicate` / `queued` / `ignored`),
+  `modules/onboarding/routes.ts` (upload `success` / `rejected`),
+  `lib/jobs/worker.ts` (job `succeeded` / `failed` / `dead_letter` / `unhandled`).
+- **Frontend** — `/ops/observability` console (severity pills, per-signal rows
+  with deep links, queue depth; auto-refresh every 30 s); `/ops` links to it.
+- **Permissions** — new `observability:read` granted to `OPERATIONS_AGENT`,
+  `FINANCE_ADMIN`, `COMPLIANCE_ADMIN` (and `SUPER_ADMIN` via `ALL_PERMISSIONS`).
+- **Tests** — `test/unit/metrics.test.ts` (7) + 2 new e2e cases (Prometheus
+  exposition + platform-staff-only scored board; a tenant customer is refused).
+  **32 unit / 25 e2e green**; `pnpm typecheck` 4/4; `pnpm build` clean (15 pages).
+- **Docs** — `docs/operations/observability.md`; `environment-matrix.md`,
+  `.env.example` updated.
+- **Env** — `METRICS_ENABLED` (default `true`), `METRICS_TOKEN`,
+  `ALERT_WEBHOOK_URL`, `ALERT_WEBHOOK_SECRET`.
+- **Rollback** — config-only. Set `METRICS_ENABLED=false` to close `/metrics`, or
+  remove the routes/plugin/job; no schema, no data migration.
+- **Gaps (tracked)** — error-tracking backend, distributed tracing,
+  dashboards-as-code, on-call rotation/escalation, multi-replica metric
+  aggregation. See `observability.md` §9.
+- **Requires operator validation** — the `METRICS_TOKEN` value and the on-call
+  webhook sink/secret are deployment decisions; counters are per-process, so a
+  multi-replica deployment must scrape and aggregate every replica.
+
+### Workstream E — maps / geospatial ✅
+
+- **DB** — additive migration `20261201150000_add_geospatial`: `service_area`
+  gains `latitude` / `longitude` (Decimal 9,6) + `radiusKm` (Decimal 6,2);
+  `quote_session` gains `siteLatitude` / `siteLongitude`, `distanceKm`
+  (Decimal 8,2), `distanceZoneId`, `distanceSource`; new enum
+  `DistanceSource { PROVIDER, MANUAL }`. Existing rows keep `NULL` (treated as
+  "not yet geocoded") — no behaviour change until a site is pinned.
+- **Backend (pure)** — `apps/api/src/lib/geo/index.ts` (`haversineKm`,
+  `roadDistanceKm`, `roundKm`, `classifyDistanceZone` — half-open `[min,max)`,
+  highest `minKm` wins on overlap; `nearestServiceArea` — radius-containing beats
+  merely-nearest; `normalizeText`, `isValidPoint`).
+- **Provider adapter** — `apps/api/src/lib/geo/provider.ts`: one `GeoProvider`
+  interface with `manual` (offline gazetteer + haversine × road factor, default),
+  `google` and `mapbox` drivers; `createGeoProvider()` falls back to `manual` when
+  the selected provider's credential is absent, and the live drivers fall back to
+  the haversine estimate on failure.
+- **Service** — `apps/api/src/modules/locations/service.ts`: `buildGazetteer`,
+  `geocodeAddress` (derived service-area membership), `searchPlaces`,
+  `resolveServiceAreaMembership`, `routeDistance`, `distanceZoneForCity`.
+- **API** — `GET /v1/locations/search`, `POST /v1/locations/geocode`,
+  `POST /v1/locations/distance` (all public; the POSTs rate-limited 60/min),
+  `GET /v1/locations/cities/:code/nearest-service-area`, and authenticated
+  `POST /v1/sites` (`onboarding:self`) / `GET /v1/sites` (`location:read`,
+  tenant-scoped). `GET /v1/locations/cities/:code` now also returns city /
+  service-area coordinates.
+- **Quote integration** — `resolveQuoteDistance()` runs from the city centre to
+  the pinned site (× `GEO_ROAD_FACTOR`); a `MANUAL` override wins and survives
+  recomputes. Distance classifies into a `DistanceZone`, which selects a lowbed
+  rate card in the order (vehicle+zone) → (city+zone) → (vehicle) → (city). The
+  pricing engine adds `perKmMinor × distanceKm` to the lowbed line
+  (`modules/pricing/engine.ts`). `persistQuoteTotals(distance)` stamps
+  `distanceKm` / `distanceZoneId` / `distanceSource` on the quote.
+- **Frontend** — `apps/web/src/lib/api.ts` gains `searchPlaces`, `geocode`,
+  `locationDistance`, `nearestServiceArea`, `createSite`, `sites`; the configurator
+  (`/book`) gains a "1b · Delivery site" step (geocode an address, pin it, optional
+  manual distance override) and shows the resolved distance + override flag.
+- **Permissions** — reuses existing `onboarding:self` (site pin) and `location:read`
+  (site list); no new permission.
+- **Tests** — `test/unit/geo.test.ts` (17: haversine/road/round, zone boundaries
+  + overlap, radius membership, provider match + driver selection/fallback) and
+  `test/e2e/geospatial.test.ts` (search → geocode → membership → distance
+  (estimate + manual) → site pin → quote distance + manual override). **49 unit /
+  26 e2e green**; `pnpm typecheck` 4/4; `pnpm build` clean (15 pages).
+- **Docs** — `docs/operations/geospatial.md`; `environment-matrix.md`,
+  `.env.example`, `dependency-health.md` updated.
+- **Env** — `GEO_PROVIDER` (default `manual`), `GOOGLE_MAPS_API_KEY`,
+  `MAPBOX_ACCESS_TOKEN`, `GEO_ROAD_FACTOR` (default `1.3`). Selecting a live
+  provider without its credential is fatal when deployed, a warning locally.
+- **Rollback** — additive only. Drop the added columns + the `DistanceSource`
+  enum; revert the seed centroids. No existing column or row altered.
+- **Gaps (tracked)** — live-provider integration tests, route geometry/ETA,
+  zone-specific lowbed rate cards, and a real depot coordinate (city centre is a
+  proxy). See `geospatial.md`.
+- **Requires operator validation** — the seeded service-area centroids + radii
+  are approximate and must be field-validated (or replaced by a geocoding
+  provider); `GEO_ROAD_FACTOR` must be calibrated against real driving distances;
+  and whether mobilisation distance affects the customer price is a finance
+  decision.
+
+### Workstream I — feature flags ✅
+
+- **DB** — additive migration `20261201170000_add_feature_flags`: `feature_flag`
+  (key, description, `enabled`, `killSwitch`, `rolloutPct`, `environments`,
+  audit fields) + `feature_flag_override` (`flagKey`, `scopeType`, `scopeId`,
+  `enabled`, `note`; unique on the tuple, FK → `feature_flag.key`); new enum
+  `FlagScopeType { USER, ORGANISATION, CITY, CORRIDOR }`. No existing column or
+  row altered.
+- **Evaluator (pure)** — `apps/api/src/lib/flags/index.ts`: `bucket` (SHA-256 →
+  0-99, deterministic per key+subject), `matchingOverride` (most specific scope
+  first), `evaluateFlag` (short-circuit order: kill switch → environment →
+  override → master switch → percentage), `defaultFlagValue`.
+- **Registry** — `apps/api/src/lib/flags/registry.ts`: the code-declared default
+  for every flag the app reads, so an un-seeded or freshly-migrated database
+  preserves default-on behaviour and unknown keys default to off (with a warning).
+- **Plugin** — `apps/api/src/plugins/flags.ts` decorates `app.flags.isEnabled(key,
+  ctx)` behind a 10-second in-process cache; admin mutations call `invalidate()`.
+- **Service + API** — `apps/api/src/modules/flags`: `GET /v1/admin/flags`,
+  `POST /v1/admin/flags`, `PATCH /v1/admin/flags/:key`,
+  `PUT /v1/admin/flags/:key/overrides`,
+  `DELETE /v1/admin/flags/:key/overrides/:id`. All platform-staff only, gated by
+  the new `flag:read` / `flag:manage` permissions (granted to `SUPER_ADMIN` and
+  `OPERATIONS_AGENT`).
+- **Audit + analytics** — every mutation writes `flag.created` / `flag.updated` /
+  `flag.override_set` / `flag.override_removed` to the append-only audit trail and
+  emits the new `feature_flag_changed` analytics event.
+- **Wired change** — `geo.live_provider` gates whether `geoProvider()` may use a
+  live provider (Google/Mapbox): when off (the default), the geospatial service
+  stays on the offline gazetteer + haversine estimate even if `GEO_PROVIDER` names
+  a live driver.
+- **Frontend** — `apps/web/src/lib/api.ts` gains the flag client; `/ops/flags`
+  console (toggle, kill switch, rollout %, per-scope overrides), linked from the
+  operations board.
+- **Tests** — `test/unit/flags.test.ts` (11: bucket determinism/range, kill
+  switch, environment scoping, master switch, override precedence + both
+  directions, rollout 0/100/partial, registry defaults) and
+  `test/e2e/feature-flags.test.ts` (platform-staff-only, create/duplicate-conflict
+  /invalid-key, kill switch, override upsert + removal, audit trail). **60 unit /
+  27 e2e green**; `pnpm typecheck` 4/4; `pnpm build` clean.
+- **Docs** — `docs/operations/feature-flags.md`; gap-report + seed updated.
+- **Env** — none; flags are database rows, not environment variables.
+- **Rollback** — additive only. Drop `feature_flag_override` then `feature_flag`
+  and the `FlagScopeType` enum; the evaluator degrades to registry defaults.
+- **Gaps (tracked)** — no frontend flag banner for end users; percentage rollout
+  buckets on the caller's most specific id, so an anonymous caller is bucketed as
+  `anonymous` (a single cohort). See `feature-flags.md`.
+- **Requires operator validation** — the choice of which behaviours to gate, and
+  the rollout percentages, are operational decisions; `geo.live_provider` should
+  only be enabled once a paid maps provider has been contracted and
+  field-validated.
+
+### Workstream J — low-bandwidth / offline check-in ✅
+
+- **DB** — additive migration `20261201190000_add_offline_check_in_sync`:
+  `daily_check_in.clientSubmittedAt` (device capture time), `lateSync` (default
+  false), `sourceChannel` (default `API`); indexes on `clientGeneratedId` and
+  `lateSync`. No existing column or row altered.
+- **Pure core** — `apps/api/src/lib/offline/index.ts`: `utcDay`,
+  `normalizeCheckIn` (validate/coerce one wire item — mirrors the online
+  contract), `planBatch` (in-batch dedupe on `clientGeneratedId` + same-day
+  merge, later capture wins), `isLateSync`.
+- **SMS grammar (pure)** — `apps/api/src/lib/offline/sms.ts`:
+  `parseCheckInSms` for `CI <REF> <YYYY-MM-DD> <ACTIVE|STANDBY|BREAKDOWN>
+  [hours] [meter] [note…]`.
+- **Service** — `syncDailyCheckIns` (thin idempotent loop over the pure planner:
+  per-item `applied`/`updated`/`duplicate`/`merged`/`rejected`, late-sync flag,
+  `check_in.synced` audit + `check_in_sync_batch` analytics) and
+  `recordCheckInFromSms` (idempotent on `sms:<messageId>`,
+  `sourceChannel = "SMS_FALLBACK"`, synthetic `system:sms` actor,
+  `check_in.sms_received` audit with source channel `SMS` +
+  `check_in_sms_fallback` analytics).
+- **API** — `POST /v1/bookings/:id/check-ins/sync` (`checkpoint:submit`;
+  deliberately loose `checkInSyncItemSchema` so one bad item never 422s the whole
+  batch) and public `POST /webhooks/sms` (rate-limited 300/min; **412** while
+  `SMS_WEBHOOK_SECRET` unset; **400** on a bad HMAC-SHA256 signature over the raw
+  body or a missing message id/body; replies via SMS when the sender is E.164).
+- **Infra** — an `application/x-www-form-urlencoded` content-type parser that
+  preserves `request.rawBody` (SMS providers post form-encoded bodies); two new
+  analytics events.
+- **Frontend** — `apps/web/src/lib/offline.ts` (durable `localStorage` queue +
+  per-booking draft, `flushQueue` drops settled items but keeps transport
+  failures, auto-flush on `online`), `/checkin` page (local-first capture,
+  manual booking-id entry, **Sync now** + queue count), and `api.ts` methods
+  `submitCheckIn` / `syncCheckIns`.
+- **Tests** — `test/unit/offline.test.ts` (15: normalise accept/reject,
+  `planBatch` dedupe/merge/precedence, `isLateSync` boundaries, SMS grammar) and
+  `test/e2e/offline-checkin.test.ts` (2: idempotent apply → replay →
+  supersede with `lateSync`; SMS webhook disabled/412, bad signature/400, signed
+  happy path, redelivery duplicate, unparseable ack). **75 unit / 29 e2e green**;
+  `pnpm typecheck` 4/4.
+- **Docs** — `docs/operations/offline-and-sms.md`; gap-report + `.env.example` +
+  `environment-matrix.md` updated.
+- **Env** — `CHECKIN_LATE_SYNC_HOURS` (default `24`), `SMS_WEBHOOK_SECRET`
+  (optional; unset ⇒ webhook disabled, boot warning). No other credential
+  required.
+- **Rollback** — additive only. Drop the three columns + two indexes; the sync
+  route and SMS webhook simply stop being used (the webhook is already disabled
+  without a secret).
+- **Gaps (tracked)** — service-worker background sync, offline photo capture and
+  GPS tagging. See `offline-and-sms.md`.
+- **Requires field / commercial validation** — device-clock reliability makes
+  `lateSync` advisory; the SMS aggregator's payload field names + signing scheme
+  must be confirmed against the chosen provider (`x-sms-signature` is our
+  convention); SMS coverage/cost and the late-sync review policy are operational
+  decisions.
+
+### Workstream K — controlled-pilot tooling ✅
+
+- **DB** — additive migration `20261201210000_add_pilot_tooling`: enum
+  `DebriefParty`; singleton `pilot_config` (`id = "default"`,
+  `concurrentBookingCap`, `requireVerifiedSupplier` default true,
+  `pdiRequiredAboveMinor`, `updatedById`, timestamps), `pilot_debrief` (unique
+  `(bookingId, partyType)`, FK → `booking` cascade), `pilot_intervention`
+  (nullable `bookingId`, FK → `booking` set-null; indexes on `bookingId` and
+  `(kind, createdAt)`). A **missing `pilot_config` row means "controls off"**, so
+  the migration is behaviour-neutral for every existing booking.
+- **Pure core** — `apps/api/src/lib/pilot/index.ts`: `defaultPilotConfig`,
+  `evaluateBookingControls` (cap → supplier verification → advisory PDI, in that
+  order, returning `{ allowed, reason?, control, pdiRequired }`),
+  `TERMINAL_BOOKING_STATUSES`, `PILOT_TARGETS` (the §14 acceptance targets) and
+  `evaluateScorecard` (gte/lte comparators, null = unmeasurable). No database, so
+  the rules and the scorecard arithmetic are unit-testable.
+- **Service** — `modules/pilot/service.ts`: `getPilotConfigRow` / `getPilotConfigView`
+  (degrade to code defaults when absent), `updatePilotConfig`
+  (`pilot.config_updated` audit + `pilot_config_changed` analytics),
+  `pilotScorecard` (all nine §14 figures derived from live rows — verified
+  supply, completed bookings, <15 min first response, `dispatchedAt ≤ startAt`,
+  invoices+payouts present, paid payouts without a completed handover),
+  `recordDebrief` / `listDebriefs` (upsert + audit + analytics),
+  `recordIntervention` / `listInterventions`, `pilotOverview` (config + scorecard
+  + debrief coverage + recent rows).
+- **Enforcement** — `modules/bookings/service.ts → createBookingFromQuote` now
+  reads the pilot config, counts non-terminal bookings, evaluates the controls
+  and throws `conflict(reason)` when blocked (before any booking row is written),
+  and — when the total meets the PDI threshold — logs a `pdi_required`
+  intervention on the new booking. Arming the pilot therefore gates *new*
+  bookings only.
+- **API** — `modules/pilot/routes.ts` (platform-staff only, `pilot:read` /
+  `pilot:manage`): `GET /v1/admin/pilot`, `GET /v1/admin/pilot/scorecard`,
+  `PATCH /v1/admin/pilot/config`, `GET/POST /v1/admin/pilot/interventions`,
+  `GET/POST /v1/admin/pilot/debriefs`. Registered in `app.ts` (now 19 route
+  modules). Shared RBAC gains `pilot:read` / `pilot:manage`; three analytics
+  events added.
+- **Frontend** — `/ops/pilot` console (controls editor, scorecard, debrief
+  coverage, intervention + debrief capture and recent lists), linked from `/ops`;
+  typed client methods `pilot` / `updatePilotConfig` / `recordIntervention` /
+  `recordDebrief` in `apps/web/src/lib/api.ts`.
+- **Seed** — `seedPilotConfig` arms the pilot idempotently (`update: {}`, so a
+  re-seed never resets an operator's choice): cap 5, verified suppliers required,
+  PDI above ₦500,000.
+- **Tests** — `test/unit/pilot.test.ts` (10: defaults, terminal statuses, cap /
+  supplier / PDI decisions and their precedence, scorecard gte/lte, null actuals,
+  all-met) and `test/e2e/pilot-tooling.test.ts` (4: platform-staff-only +
+  armed config, audited config change gating an unverified supplier, cap block +
+  successful booking with a `pdi_required` intervention, debrief upsert +
+  intervention + console surfacing). **85 unit / 33 e2e green**; `pnpm typecheck`
+  4/4.
+- **Docs** — `docs/operations/pilot-runbook.md`; gap-report updated.
+- **Env** — none. No environment variable or provider credential is required.
+- **Rollback** — additive only. To stop enforcing, null the three config fields
+  (or delete the `pilot_config` row = "controls off"); dropping the three tables
+  and `DebriefParty` removes the feature, and the booking path degrades to a
+  no-op.
+- **Gaps (tracked)** — forced PDI only flags the requirement (the `PDIOrder` is
+  still raised manually); `auditable_bookings_pct` / `unapproved_releases` are
+  proxies for the acceptance wording (Workstream F owns the hard controls); the
+  scorecard is pull-based (no scheduled digest).
+- **Requires operator / legal / field validation** — the cap, the PDI threshold
+  and the supplier-verification checklist are operational judgements; debrief
+  questions and the `pdi_required` review policy need a human owner; the
+  "escrow" wording remains a legal-review question.

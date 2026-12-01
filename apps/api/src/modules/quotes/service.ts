@@ -1,8 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import { badRequest, conflict, forbidden, notFound } from "@abuja/shared";
+import { env } from "../../env.js";
 import type { AuthContext } from "../../plugins/auth.js";
 import { resolvePolicy } from "../../lib/policy.js";
 import { findConflicts, rentalDaysBetween, type ResourceConflict } from "../../lib/availability.js";
+import { roundKm, roadDistanceKm } from "../../lib/geo/index.js";
+import { distanceZoneForCity } from "../locations/service.js";
 import { computeQuote, type PricingInput, type PricingResult } from "../pricing/engine.js";
 
 /**
@@ -12,6 +15,48 @@ import { computeQuote, type PricingInput, type PricingResult } from "../pricing/
  */
 
 type QuoteRow = Awaited<ReturnType<FastifyInstance["prisma"]["quoteSession"]["findUniqueOrThrow"]>>;
+
+export interface QuoteDistance {
+  km: number | null;
+  zoneId: string | null;
+  zoneCode: string | null;
+  source: "PROVIDER" | "MANUAL" | null;
+}
+
+/**
+ * Resolve the mobilisation distance for a quote (Workstream E). An operator's
+ * manual override wins; otherwise the distance runs from the city centre (the
+ * lowbed depot proxy) to the pinned site coordinates, scaled to road distance.
+ * The resulting distance zone selects the matching lowbed rate card.
+ */
+async function resolveQuoteDistance(app: FastifyInstance, quote: QuoteRow): Promise<QuoteDistance> {
+  const manual = quote.distanceSource === "MANUAL" ? quote.distanceKm : null;
+  let km: number | null = null;
+  let source: QuoteDistance["source"] = null;
+
+  if (manual !== null && manual !== undefined) {
+    km = roundKm(Number(manual));
+    source = "MANUAL";
+  } else if (quote.siteLatitude !== null && quote.siteLongitude !== null) {
+    const city = await app.prisma.city.findUnique({ where: { id: quote.cityId } });
+    const cityLat = city?.latitude != null ? Number(city.latitude) : null;
+    const cityLng = city?.longitude != null ? Number(city.longitude) : null;
+    if (cityLat !== null && cityLng !== null) {
+      km = roundKm(
+        roadDistanceKm(
+          { latitude: cityLat, longitude: cityLng },
+          { latitude: Number(quote.siteLatitude), longitude: Number(quote.siteLongitude) },
+          env.GEO_ROAD_FACTOR,
+        ),
+      );
+      source = "PROVIDER";
+    }
+  }
+
+  if (km === null) return { km: null, zoneId: null, zoneCode: null, source: null };
+  const zone = await distanceZoneForCity(app, quote.cityId, km);
+  return { km, zoneId: zone?.id ?? null, zoneCode: zone?.code ?? null, source };
+}
 
 export async function loadQuote(app: FastifyInstance, auth: AuthContext, id: string) {
   const quote = await app.prisma.quoteSession.findUnique({
@@ -34,6 +79,7 @@ interface PricingContext {
   technicianProfileId: string | null;
   startAt: Date | null;
   endAt: Date | null;
+  distance: QuoteDistance;
 }
 
 /**
@@ -44,6 +90,7 @@ interface PricingContext {
 export async function resolvePricingContext(app: FastifyInstance, quote: QuoteRow): Promise<PricingContext> {
   const issues: string[] = [];
   const policy = await resolvePolicy(app, quote.cityId);
+  const distance = await resolveQuoteDistance(app, quote);
 
   let startAt = quote.startAt;
   let endAt = quote.endAt;
@@ -61,7 +108,7 @@ export async function resolvePricingContext(app: FastifyInstance, quote: QuoteRo
   const machineId = quote.machineId;
   if (!machineId) {
     issues.push("Select a machine to price this request");
-    return { input: null, issues, machineId: null, operatorProfileId: null, lowbedVehicleId: null, technicianProfileId: null, startAt, endAt };
+    return { input: null, issues, machineId: null, operatorProfileId: null, lowbedVehicleId: null, technicianProfileId: null, startAt, endAt, distance };
   }
 
   const machine = await app.prisma.machine.findUnique({
@@ -74,7 +121,7 @@ export async function resolvePricingContext(app: FastifyInstance, quote: QuoteRo
   });
   if (!machine) {
     issues.push("Selected machine is no longer available");
-    return { input: null, issues, machineId, operatorProfileId: null, lowbedVehicleId: null, technicianProfileId: null, startAt, endAt };
+    return { input: null, issues, machineId, operatorProfileId: null, lowbedVehicleId: null, technicianProfileId: null, startAt, endAt, distance };
   }
 
   const rate = machine.rateCards[0];
@@ -133,26 +180,27 @@ export async function resolvePricingContext(app: FastifyInstance, quote: QuoteRo
   const includeLowbed = quote.includeLowbed;
   let lowbedBaseMinor: bigint | null = null;
   let lowbedPerTonMinor: bigint | null = null;
+  let lowbedPerKmMinor: bigint | null = null;
   if (includeLowbed) {
-    // Prefer a rate card for the chosen vehicle, then fall back to the
-    // city-wide card (lowbedVehicleId = null) so a selected truck can still be
-    // mobilised and priced when its operator quotes by corridor.
-    const vehicleCard = quote.lowbedVehicleId
-      ? await app.prisma.lowbedRateCard.findFirst({
-          where: { cityId: quote.cityId, effectiveTo: null, lowbedVehicleId: quote.lowbedVehicleId },
-          orderBy: { effectiveFrom: "desc" },
-        })
-      : null;
-    const card =
-      vehicleCard ??
-      (await app.prisma.lowbedRateCard.findFirst({
-        where: { cityId: quote.cityId, effectiveTo: null, lowbedVehicleId: null },
+    // Card resolution order (Workstream E): a zone-specific card for the chosen
+    // vehicle, then a zone-specific city-wide card (distance determines the
+    // price), then the vehicle's own card, then the plain city-wide fallback.
+    const pickCard = (vehicleId: string | null, fromZoneId: string | null) =>
+      app.prisma.lowbedRateCard.findFirst({
+        where: { cityId: quote.cityId, effectiveTo: null, lowbedVehicleId: vehicleId, fromDistanceZoneId: fromZoneId },
         orderBy: { effectiveFrom: "desc" },
-      }));
+      });
+    const vehicleId = quote.lowbedVehicleId;
+    const card =
+      (vehicleId && distance.zoneId ? await pickCard(vehicleId, distance.zoneId) : null) ??
+      (distance.zoneId ? await pickCard(null, distance.zoneId) : null) ??
+      (vehicleId ? await pickCard(vehicleId, null) : null) ??
+      (await pickCard(null, null));
     if (!card) issues.push("No lowbed rate is configured for this corridor");
     else {
       lowbedBaseMinor = card.baseMinor;
       lowbedPerTonMinor = card.perTonMinor ?? null;
+      lowbedPerKmMinor = card.perKmMinor ?? null;
     }
   }
 
@@ -168,6 +216,7 @@ export async function resolvePricingContext(app: FastifyInstance, quote: QuoteRo
       technicianProfileId: quote.technicianProfileId,
       startAt,
       endAt,
+      distance,
     };
   }
 
@@ -182,12 +231,14 @@ export async function resolvePricingContext(app: FastifyInstance, quote: QuoteRo
     includeLowbed,
     lowbedBaseMinor,
     lowbedPerTonMinor,
+    lowbedPerKmMinor,
+    distanceKm: distance.km,
     machineWeightTons,
     includePdi: quote.includePdi,
     attachmentPerDayMinor: attachmentPerDayMinor > 0n ? attachmentPerDayMinor : null,
   };
 
-  return { input, issues, machineId, operatorProfileId, lowbedVehicleId: quote.lowbedVehicleId, technicianProfileId: quote.technicianProfileId, startAt, endAt };
+  return { input, issues, machineId, operatorProfileId, lowbedVehicleId: quote.lowbedVehicleId, technicianProfileId: quote.technicianProfileId, startAt, endAt, distance };
 }
 
 /**
@@ -219,12 +270,22 @@ export async function recomputeQuote(app: FastifyInstance, quote: QuoteRow) {
   return { pricing, issues: ctx.issues, ctx };
 }
 
-/** Persist the recomputed totals, policy stamp and expiry onto the quote row. */
-export async function persistQuoteTotals(app: FastifyInstance, quote: QuoteRow, pricing: PricingResult | null) {
+/** Persist the recomputed totals, policy stamp, distance and expiry onto the quote row. */
+export async function persistQuoteTotals(
+  app: FastifyInstance,
+  quote: QuoteRow,
+  pricing: PricingResult | null,
+  distance: QuoteDistance | null = null,
+) {
+  const distanceData = {
+    distanceKm: distance?.km ?? null,
+    distanceZoneId: distance?.zoneId ?? null,
+    distanceSource: distance?.source ?? null,
+  };
   if (!pricing) {
     return app.prisma.quoteSession.update({
       where: { id: quote.id },
-      data: { status: "DRAFT", estimatorJson: undefined },
+      data: { status: "DRAFT", estimatorJson: undefined, ...distanceData },
     });
   }
   return app.prisma.quoteSession.update({
@@ -242,6 +303,7 @@ export async function persistQuoteTotals(app: FastifyInstance, quote: QuoteRow, 
         supplierPayoutMinor: pricing.supplierPayoutMinor.toString(),
       },
       rentalDays: pricing.rentalDays,
+      ...distanceData,
     },
   });
 }

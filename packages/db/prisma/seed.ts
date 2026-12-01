@@ -62,24 +62,42 @@ async function seedLocations() {
     },
   });
 
-  const serviceAreas: Array<{ code: string; name: string; type: "NEIGHBOURHOOD" | "CORRIDOR_YARD" | "INDUSTRIAL_PARK" | "OTHER" }> = [
-    { code: "IDU", name: "Idu Industrial District", type: "INDUSTRIAL_PARK" },
-    { code: "KARMO", name: "Karmo", type: "NEIGHBOURHOOD" },
-    { code: "GUDU", name: "Gudu", type: "NEIGHBOURHOOD" },
-    { code: "KUGBO", name: "Kugbo", type: "CORRIDOR_YARD" },
-    { code: "AIRPORT_ROAD", name: "Airport Road", type: "CORRIDOR_YARD" },
-    { code: "LUGBE", name: "Lugbe", type: "NEIGHBOURHOOD" },
-    { code: "SABON_LUGBE", name: "Sabon Lugbe", type: "NEIGHBOURHOOD" },
-    { code: "KUBWA", name: "Kubwa", type: "NEIGHBOURHOOD" },
-    { code: "KUJE", name: "Kuje", type: "NEIGHBOURHOOD" },
-    { code: "BWARI", name: "Bwari", type: "NEIGHBOURHOOD" },
-    { code: "GWAGWALADA", name: "Gwagwalada", type: "NEIGHBOURHOOD" },
+  // Service-area centroids (Workstream E) drive derived membership: a geocoded
+  // point belongs to the nearest area whose radius covers it. Coordinates are
+  // approximate Abuja centroids to be field-validated during the pilot.
+  const serviceAreas: Array<{
+    code: string;
+    name: string;
+    type: "NEIGHBOURHOOD" | "CORRIDOR_YARD" | "INDUSTRIAL_PARK" | "OTHER";
+    latitude: number;
+    longitude: number;
+    radiusKm: number;
+  }> = [
+    { code: "IDU", name: "Idu Industrial District", type: "INDUSTRIAL_PARK", latitude: 9.0367, longitude: 7.3924, radiusKm: 6 },
+    { code: "KARMO", name: "Karmo", type: "NEIGHBOURHOOD", latitude: 9.0667, longitude: 7.4167, radiusKm: 5 },
+    { code: "GUDU", name: "Gudu", type: "NEIGHBOURHOOD", latitude: 9.0333, longitude: 7.45, radiusKm: 5 },
+    { code: "KUGBO", name: "Kugbo", type: "CORRIDOR_YARD", latitude: 9.0167, longitude: 7.4667, radiusKm: 5 },
+    { code: "AIRPORT_ROAD", name: "Airport Road", type: "CORRIDOR_YARD", latitude: 9.0167, longitude: 7.3833, radiusKm: 6 },
+    { code: "LUGBE", name: "Lugbe", type: "NEIGHBOURHOOD", latitude: 8.9667, longitude: 7.3667, radiusKm: 5 },
+    { code: "SABON_LUGBE", name: "Sabon Lugbe", type: "NEIGHBOURHOOD", latitude: 8.95, longitude: 7.35, radiusKm: 5 },
+    { code: "KUBWA", name: "Kubwa", type: "NEIGHBOURHOOD", latitude: 9.15, longitude: 7.3333, radiusKm: 6 },
+    { code: "KUJE", name: "Kuje", type: "NEIGHBOURHOOD", latitude: 8.8833, longitude: 7.2333, radiusKm: 6 },
+    { code: "BWARI", name: "Bwari", type: "NEIGHBOURHOOD", latitude: 9.2667, longitude: 7.3833, radiusKm: 6 },
+    { code: "GWAGWALADA", name: "Gwagwalada", type: "NEIGHBOURHOOD", latitude: 8.95, longitude: 7.0833, radiusKm: 6 },
   ];
   for (const sa of serviceAreas) {
     await prisma.serviceArea.upsert({
       where: { cityId_code: { cityId: city.id, code: sa.code } },
-      update: { name: sa.name, type: sa.type },
-      create: { cityId: city.id, code: sa.code, name: sa.name, type: sa.type },
+      update: { name: sa.name, type: sa.type, latitude: sa.latitude, longitude: sa.longitude, radiusKm: sa.radiusKm },
+      create: {
+        cityId: city.id,
+        code: sa.code,
+        name: sa.name,
+        type: sa.type,
+        latitude: sa.latitude,
+        longitude: sa.longitude,
+        radiusKm: sa.radiusKm,
+      },
     });
   }
 
@@ -673,6 +691,57 @@ async function seedOperatorsLowbedsAndTechnicians(
   });
 }
 
+/**
+ * Seed the feature flags declared in code (Workstream I). Existing rows are
+ * left untouched (`update: {}`) so re-seeding never resets an operator's toggle.
+ * Keep this list in step with `apps/api/src/lib/flags/registry.ts`.
+ */
+async function seedFlags() {
+  const flags = [
+    {
+      key: "geo.live_provider",
+      description:
+        "Use the live geocoding/routing provider (Google/Mapbox) instead of the offline gazetteer + haversine estimate.",
+      enabled: false,
+      rolloutPct: 100,
+      environments: [] as string[],
+    },
+  ];
+  for (const f of flags) {
+    await prisma.featureFlag.upsert({
+      where: { key: f.key },
+      update: {},
+      create: {
+        key: f.key,
+        description: f.description,
+        enabled: f.enabled,
+        rolloutPct: f.rolloutPct,
+        environments: f.environments,
+      },
+    });
+  }
+}
+
+/**
+ * Arm the controlled-pilot controls (Workstream K, brief Phase 8). Idempotent:
+ * an existing row is left as the operator set it (`update: {}`) so re-seeding
+ * never resets a decision made in the pilot console. The cap and the PDI
+ * threshold are deliberately small — the pilot goal is to learn, not to scale.
+ */
+async function seedPilotConfig(adminUserId: string) {
+  await prisma.pilotConfig.upsert({
+    where: { id: "default" },
+    update: {},
+    create: {
+      id: "default",
+      concurrentBookingCap: 5,
+      requireVerifiedSupplier: true,
+      pdiRequiredAboveMinor: 50_000_000n, // ₦500,000 — force PDI on high-value machines
+      updatedById: adminUserId,
+    },
+  });
+}
+
 async function main() {
   console.log("[seed] locations…");
   const city = await seedLocations();
@@ -688,6 +757,12 @@ async function main() {
 
   console.log("[seed] notification templates…");
   await seedNotificationTemplates();
+
+  console.log("[seed] feature flags…");
+  await seedFlags();
+
+  console.log("[seed] pilot controls…");
+  await seedPilotConfig(adminUser.id);
 
   await prisma.auditEvent.create({
     data: {

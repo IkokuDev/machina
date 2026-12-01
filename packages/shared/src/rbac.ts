@@ -88,6 +88,12 @@ export const PERMISSIONS = [
   "job:manage",
   // Observability board (Workstream H).
   "observability:read",
+  // Feature flags & staged rollouts (Workstream I).
+  "flag:read",
+  "flag:manage",
+  // Controlled-pilot tooling (Workstream K).
+  "pilot:read",
+  "pilot:manage",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -163,6 +169,10 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "job:read",
     "job:manage",
     "observability:read",
+    "flag:read",
+    "flag:manage",
+    "pilot:read",
+    "pilot:manage",
   ],
   FINANCE_ADMIN: [
     "org:read",
@@ -181,6 +191,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "config:read",
     "job:read",
     "observability:read",
+    "pilot:read",
   ],
   COMPLIANCE_ADMIN: [
     "org:read",
@@ -193,6 +204,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "audit:read",
     "report:read",
     "observability:read",
+    "pilot:read",
   ],
   COMPANY_ADMIN: COMPANY_ADMIN_PERMISSIONS,
   CUSTOMER: CUSTOMER_PERMISSIONS,

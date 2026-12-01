@@ -31,6 +31,16 @@ request path does not depend on the worker, so a backlog never fails readiness
 (503) — but it is surfaced here so the operator drains it via
 `/ops/jobs` rather than discovering it from user complaints.
 
+## Geospatial provider (intentionally off the readiness path)
+
+The geospatial provider (Workstream E) is **not** a readiness component. The
+default `manual` driver is fully offline, and a configured `google` / `mapbox`
+driver degrades to the offline haversine estimate when its API is unreachable —
+so a maps outage never blocks a quote or fails the readiness probe. Selecting a
+live provider without its credential is instead caught by the **startup guard
+rails** (fatal when deployed). See
+[geospatial.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/geospatial.md).
+
 ## Sample
 
 ```json

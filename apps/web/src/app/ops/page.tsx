@@ -147,6 +147,10 @@ export default function OpsPage() {
         <Link href="/ops/jobs">Background jobs</Link>
         {" · "}
         <Link href="/ops/observability">Observability</Link>
+        {" · "}
+        <Link href="/ops/flags">Feature flags</Link>
+        {" · "}
+        <Link href="/ops/pilot">Pilot</Link>
       </p>
 
       {error ? <div className="card"><div className="error">{error}</div></div> : null}

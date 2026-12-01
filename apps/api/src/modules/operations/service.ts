@@ -9,6 +9,14 @@ import {
 import type { Prisma as DbPrisma } from "@abuja/db";
 import type { AuthContext } from "../../plugins/auth.js";
 import { dispatchNotification, renderTemplate } from "../../lib/notifications.js";
+import {
+  isLateSync,
+  normalizeCheckIn,
+  planBatch,
+  type NormalizedCheckIn,
+  type RawCheckInItem,
+} from "../../lib/offline/index.js";
+import { parseCheckInSms } from "../../lib/offline/sms.js";
 import { env } from "../../env.js";
 import { loadBooking, transitionBooking, type MilestoneStep } from "../bookings/service.js";
 
@@ -259,10 +267,15 @@ export async function recordDailyCheckIn(
     notes?: string;
     photoAssetId?: string;
     clientGeneratedId?: string;
+    /** Device capture time; when set, enables late-sync review (Workstream J). */
+    clientSubmittedAt?: Date | null;
+    /** Where this record entered: API (default), WEB, SYNC, SMS_FALLBACK. */
+    sourceChannel?: string;
   },
 ) {
   const booking = await loadBooking(app, auth, bookingId);
   const occurredOn = new Date(Date.UTC(input.occurredOn.getUTCFullYear(), input.occurredOn.getUTCMonth(), input.occurredOn.getUTCDate()));
+  const receivedAt = new Date();
 
   const data = {
     status: input.status,
@@ -273,9 +286,12 @@ export async function recordDailyCheckIn(
     notes: input.notes ?? null,
     photoAssetId: input.photoAssetId ?? null,
     clientGeneratedId: input.clientGeneratedId ?? null,
+    clientSubmittedAt: input.clientSubmittedAt ?? null,
+    lateSync: isLateSync(input.clientSubmittedAt ?? null, receivedAt, env.CHECKIN_LATE_SYNC_HOURS * 3_600_000),
+    sourceChannel: input.sourceChannel ?? "API",
     submittedById: auth.userId,
     syncState: "SYNCED" as const,
-    submittedAt: new Date(),
+    submittedAt: receivedAt,
   };
 
   const checkIn = await app.prisma.dailyCheckIn.upsert({
@@ -311,6 +327,273 @@ export async function recordDailyCheckIn(
   });
 
   return checkIn;
+}
+
+// ---------------------------------------------------------------------------
+// Offline / low-bandwidth check-in sync (Workstream J)
+// ---------------------------------------------------------------------------
+
+export interface SyncItemOutcome {
+  /** Position of the item in the batch the client sent. */
+  index: number;
+  clientGeneratedId: string | null;
+  occurredOn: string;
+  outcome: "applied" | "updated" | "duplicate" | "merged" | "rejected";
+  checkInId: string | null;
+  lateSync: boolean;
+  /** Present for `rejected` and for the no-write outcomes. */
+  reason?: string;
+}
+
+export interface SyncCheckInResult {
+  bookingId: string;
+  receivedAt: string;
+  applied: number;
+  updated: number;
+  duplicates: number;
+  merged: number;
+  rejected: number;
+  late: number;
+  results: SyncItemOutcome[];
+}
+
+/**
+ * Idempotent batch ingest for check-ins captured while offline (Workstream J).
+ *
+ * A device replays its whole queue on every reconnect, so the contract is
+ * "apply each item at most once": an item whose `clientGeneratedId` is already
+ * stored is reported as a duplicate and produces no side effects, and a new item
+ * for a day already synced supersedes it (last device capture wins). The pure
+ * normalise/dedupe/merge step lives in `lib/offline` so this stays a thin loop.
+ */
+export async function syncDailyCheckIns(
+  app: FastifyInstance,
+  auth: AuthContext,
+  bookingId: string,
+  rawItems: RawCheckInItem[],
+  opts: { sourceChannel?: string } = {},
+): Promise<SyncCheckInResult> {
+  const booking = await loadBooking(app, auth, bookingId); // authorises; 404s if absent
+  const receivedAt = new Date();
+
+  // Normalise, remembering where each survivor came from in the caller's batch.
+  const normalized: NormalizedCheckIn[] = [];
+  const originIndex: number[] = [];
+  const results: SyncItemOutcome[] = [];
+  rawItems.forEach((raw, index) => {
+    const parsed = normalizeCheckIn(raw);
+    if (!parsed.ok) {
+      results.push({
+        index,
+        clientGeneratedId: raw.clientGeneratedId ?? null,
+        occurredOn: "",
+        outcome: "rejected",
+        checkInId: null,
+        lateSync: false,
+        reason: parsed.reason,
+      });
+      return;
+    }
+    normalized.push(parsed.value);
+    originIndex.push(index);
+  });
+
+  const plan = planBatch(normalized);
+  const push = (
+    pos: number,
+    outcome: SyncItemOutcome["outcome"],
+    checkInId: string | null,
+    late: boolean,
+    reason?: string,
+  ): void => {
+    const item = normalized[pos]!;
+    results.push({
+      index: originIndex[pos]!,
+      clientGeneratedId: item.clientGeneratedId,
+      occurredOn: item.occurredOn.toISOString().slice(0, 10),
+      outcome,
+      checkInId,
+      lateSync: late,
+      ...(reason ? { reason } : {}),
+    });
+  };
+
+  // Items dropped inside the batch itself never touch the database.
+  for (const pos of plan.duplicates) {
+    push(pos, "duplicate", null, false, "repeated clientGeneratedId within this batch");
+  }
+  for (const pos of plan.merged) {
+    push(pos, "merged", null, false, "superseded by a later item for the same day");
+  }
+
+  let applied = 0;
+  let updated = 0;
+  // In-batch exact replays are duplicates too; count them alongside any
+  // already-synced record the loop below recognises.
+  let duplicates = plan.duplicates.length;
+  let late = 0;
+
+  for (const { index: pos } of plan.accepted) {
+    const item = normalized[pos]!;
+    const existing = await app.prisma.dailyCheckIn.findUnique({
+      where: { bookingId_occurredOn: { bookingId, occurredOn: item.occurredOn } },
+    });
+
+    // Exact replay of an already-synced record: no write, no side effects.
+    if (item.clientGeneratedId && existing?.clientGeneratedId === item.clientGeneratedId) {
+      duplicates += 1;
+      push(pos, "duplicate", existing.id, existing.lateSync, "already synced");
+      continue;
+    }
+
+    const checkIn = await recordDailyCheckIn(app, auth, bookingId, {
+      occurredOn: item.occurredOn,
+      status: item.status,
+      hoursWorked: item.hoursWorked,
+      hourMeterReading: item.hourMeterReading,
+      standbyReason: item.standbyReason ?? undefined,
+      breakdownNote: item.breakdownNote ?? undefined,
+      notes: item.notes ?? undefined,
+      photoAssetId: item.photoAssetId ?? undefined,
+      clientGeneratedId: item.clientGeneratedId ?? undefined,
+      clientSubmittedAt: item.clientSubmittedAt,
+      sourceChannel: opts.sourceChannel ?? "SYNC",
+    });
+
+    if (existing) updated += 1;
+    else applied += 1;
+    if (checkIn.lateSync) late += 1;
+    push(pos, existing ? "updated" : "applied", checkIn.id, checkIn.lateSync);
+  }
+
+  results.sort((a, b) => a.index - b.index);
+
+  await app.audit.record({
+    actorUserId: auth.userId,
+    action: "check_in.synced",
+    entityType: "Booking",
+    entityId: bookingId,
+    after: { reference: booking.reference, applied, updated, duplicates, merged: plan.merged.length, rejected: results.filter((r) => r.outcome === "rejected").length, late },
+  });
+  await app.track.event({
+    event: "check_in_sync_batch",
+    actorUserId: auth.userId,
+    cityId: booking.cityId,
+    properties: {
+      bookingId,
+      applied,
+      updated,
+      duplicates,
+      merged: plan.merged.length,
+      rejected: results.filter((r) => r.outcome === "rejected").length,
+      late,
+    },
+  });
+
+  return {
+    bookingId,
+    receivedAt: receivedAt.toISOString(),
+    applied,
+    updated,
+    duplicates,
+    merged: plan.merged.length,
+    rejected: results.filter((r) => r.outcome === "rejected").length,
+    late,
+    results,
+  };
+}
+
+export interface SmsCheckInOutcome {
+  ok: boolean;
+  duplicate?: boolean;
+  bookingId?: string;
+  bookingReference?: string;
+  checkInId?: string;
+  reason?: string;
+}
+
+/**
+ * A system actor for calls that arrive from a channel with no signed-in user
+ * (an inbound SMS). Platform-staff scope lets the check-in service resolve the
+ * booking by reference without an ownership check; `submittedById` records the
+ * synthetic id so the source is never mistaken for a real operator.
+ */
+const SMS_SYSTEM_USER = "system:sms";
+
+function systemAuth(): AuthContext {
+  return {
+    userId: SMS_SYSTEM_USER,
+    sessionId: "system",
+    roles: [],
+    permissions: new Set(),
+    organisationIds: [],
+    isPlatformStaff: true,
+  };
+}
+
+/**
+ * Ingest a check-in that arrived as an SMS because the device had no data at all
+ * (Workstream J). Idempotent on the provider's message id, so a redelivered SMS
+ * cannot double-log the day.
+ */
+export async function recordCheckInFromSms(
+  app: FastifyInstance,
+  input: { messageId: string; from: string; body: string },
+): Promise<SmsCheckInOutcome> {
+  const parsed = parseCheckInSms(input.body);
+  if (!parsed.ok) return { ok: false, reason: parsed.reason };
+
+  const booking = await app.prisma.booking.findFirst({ where: { reference: parsed.value.bookingReference } });
+  if (!booking) return { ok: false, reason: `no booking found for reference ${parsed.value.bookingReference}` };
+
+  const clientGeneratedId = `sms:${input.messageId}`;
+  const existing = await app.prisma.dailyCheckIn.findFirst({
+    where: { bookingId: booking.id, clientGeneratedId },
+  });
+  if (existing) {
+    return {
+      ok: true,
+      duplicate: true,
+      bookingId: booking.id,
+      bookingReference: booking.reference,
+      checkInId: existing.id,
+    };
+  }
+
+  const checkIn = await recordDailyCheckIn(app, systemAuth(), booking.id, {
+    occurredOn: parsed.value.occurredOn,
+    status: parsed.value.status,
+    hoursWorked: parsed.value.hoursWorked,
+    hourMeterReading: parsed.value.hourMeterReading,
+    breakdownNote: parsed.value.status === "MACHINE_BREAKDOWN" ? parsed.value.note ?? undefined : undefined,
+    standbyReason: parsed.value.status === "CLIENT_STANDBY" ? parsed.value.note ?? undefined : undefined,
+    notes: parsed.value.note ?? undefined,
+    clientGeneratedId,
+    clientSubmittedAt: new Date(),
+    sourceChannel: "SMS_FALLBACK",
+  });
+
+  await app.audit.record({
+    actorUserId: null,
+    action: "check_in.sms_received",
+    entityType: "Booking",
+    entityId: booking.id,
+    after: { reference: booking.reference, from: input.from, messageId: input.messageId, status: parsed.value.status },
+    sourceChannel: "SMS",
+  });
+  await app.track.event({
+    event: "check_in_sms_fallback",
+    cityId: booking.cityId,
+    properties: { bookingId: booking.id, status: parsed.value.status },
+  });
+
+  return {
+    ok: true,
+    duplicate: false,
+    bookingId: booking.id,
+    bookingReference: booking.reference,
+    checkInId: checkIn.id,
+  };
 }
 
 export async function reportBreakdown(

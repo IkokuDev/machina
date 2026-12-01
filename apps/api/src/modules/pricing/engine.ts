@@ -20,6 +20,10 @@ export interface PricingInput {
   includeLowbed: boolean;
   lowbedBaseMinor?: bigint | null;
   lowbedPerTonMinor?: bigint | null;
+  /** Per-km mobilisation charge (kobo) from the lowbed rate card (Workstream E). */
+  lowbedPerKmMinor?: bigint | null;
+  /** Resolved one-way mobilisation distance in km, when known. */
+  distanceKm?: number | null;
   machineWeightTons?: number | null;
   includePdi: boolean;
   /** Optional override of estimated daily diesel burn (litres). */
@@ -169,16 +173,25 @@ export function computeQuote(input: PricingInput): PricingResult {
   if (input.includeLowbed) {
     const base = input.lowbedBaseMinor ?? 0n;
     const perTon = input.lowbedPerTonMinor ?? 0n;
+    const perKm = input.lowbedPerKmMinor ?? 0n;
     const weightTons = input.machineWeightTons ?? 0;
+    const distanceKm = input.distanceKm ?? 0;
     const perTonCharge = perTon * BigInt(Math.round(weightTons));
-    lowbedAmount = base + perTonCharge;
+    const perKmCharge = perKm * BigInt(Math.round(distanceKm));
+    lowbedAmount = base + perTonCharge + perKmCharge;
     lines.push({
       code: "LOWBED_MOBILISATION",
       label: "Lowbed mobilisation (round trip)",
       quantity: 1,
       unitAmountMinor: lowbedAmount,
       amountMinor: lowbedAmount,
-      meta: { baseMinor: String(base), perTonChargeMinor: String(perTonCharge), weightTons },
+      meta: {
+        baseMinor: String(base),
+        perTonChargeMinor: String(perTonCharge),
+        perKmChargeMinor: String(perKmCharge),
+        weightTons,
+        distanceKm,
+      },
     });
   }
 

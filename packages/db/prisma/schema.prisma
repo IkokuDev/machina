@@ -111,6 +111,12 @@ model ServiceArea {
   code      String // e.g. "IDU"
   name      String // e.g. "Idu Industrial"
   type      ServiceAreaType @default(NEIGHBOURHOOD)
+  // Optional centroid + coverage radius (Workstream E). When both coordinates
+  // are set, a geocoded point is assigned to the nearest area whose radius
+  // contains it — membership is derived, never hand-assigned.
+  latitude  Decimal?        @db.Decimal(9, 6)
+  longitude Decimal?        @db.Decimal(9, 6)
+  radiusKm  Decimal?        @db.Decimal(6, 2)
   isActive  Boolean         @default(true)
   createdAt DateTime        @default(now())
 
@@ -924,6 +930,14 @@ model QuoteSession {
   corridorId        String?
   siteLocationId    String?
   siteAddress       String?
+  // Pinned site coordinates + resolved mobilisation distance (Workstream E).
+  // `distanceSource` records whether the distance came from the geospatial
+  // provider or an operator's manual override, so the number stays explainable.
+  siteLatitude      Decimal?      @db.Decimal(9, 6)
+  siteLongitude     Decimal?      @db.Decimal(9, 6)
+  distanceKm        Decimal?      @db.Decimal(8, 2)
+  distanceZoneId    String?
+  distanceSource    DistanceSource?
   machineCategoryId String?
   machineClassId    String?
   attachmentTypeIds Json?
@@ -1081,6 +1095,8 @@ model Booking {
   payouts         Payout[]
   refunds         Refund[]
   invoices        Invoice[]
+  debriefs        PilotDebrief[]
+  interventions   PilotIntervention[]
 
   @@index([customerUserId, status])
   @@index([machineId, startAt, endAt])
@@ -1183,6 +1199,9 @@ model PDIChecklistItem {
 
 /// Text-first, weak-connectivity daily check-in. `clientGeneratedId` lets an
 /// offline device retry safely; the unique on (booking, day) dedupes the day.
+/// `clientSubmittedAt` is the device's own capture time (Workstream J): it
+/// decides last-write-wins ordering in a sync batch and, when the record
+/// reaches the server a long time afterwards, flags the day for review.
 model DailyCheckIn {
   id                 String      @id @default(cuid())
   bookingId          String
@@ -1198,6 +1217,13 @@ model DailyCheckIn {
   submittedById      String?
   syncState          SyncState   @default(SYNCED)
   clientGeneratedId  String?
+  /// Device capture time; null when the check-in was entered online directly.
+  clientSubmittedAt  DateTime?
+  /// True when a synced check-in arrived well after its capture time and
+  /// therefore needs a human glance (brief §"poor network at site").
+  lateSync           Boolean     @default(false)
+  /// Where the record entered the platform: API | WEB | SYNC | SMS_FALLBACK.
+  sourceChannel      String      @default("API")
   submittedAt        DateTime    @default(now())
   createdAt          DateTime    @default(now())
 
@@ -1205,6 +1231,8 @@ model DailyCheckIn {
 
   @@unique([bookingId, occurredOn])
   @@index([bookingId])
+  @@index([clientGeneratedId])
+  @@index([lateSync])
   @@map("daily_check_in")
 }
 
@@ -1371,6 +1399,66 @@ model Invoice {
 
   @@index([bookingId])
   @@map("invoice")
+}
+
+// ===========================================================================
+// Controlled pilot (Workstream K, brief Phase 8)
+// ===========================================================================
+
+/// Pilot controls — a single row arms the Phase 8 controls that the booking and
+/// dispatch flows read. A missing row means "controls off" (unlimited
+/// concurrency, PDI not forced) so the existing booking flow is unchanged until
+/// an operator arms the pilot. `id` is a fixed sentinel ("default").
+model PilotConfig {
+  id                      String   @id @default("default")
+  /// Maximum non-terminal bookings allowed at once; null = unlimited.
+  concurrentBookingCap    Int?
+  /// Every booking party's supplier must be VERIFIED before a booking is made.
+  requireVerifiedSupplier Boolean  @default(true)
+  /// Bookings at or above this total (minor units) have PDI forced; null = never.
+  pdiRequiredAboveMinor   BigInt?
+  updatedById             String?
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  @@map("pilot_config")
+}
+
+/// Post-booking debrief captured from each party (Phase 8). At most one per
+/// party per booking.
+model PilotDebrief {
+  id             String       @id @default(cuid())
+  bookingId      String
+  partyType      DebriefParty
+  rating         Int
+  wouldRecommend Boolean?
+  notes          String?
+  recordedById   String?
+  createdAt      DateTime     @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@unique([bookingId, partyType])
+  @@index([bookingId])
+  @@map("pilot_debrief")
+}
+
+/// Manual-intervention / exception log (Phase 8). Every judgement call an agent
+/// makes outside the normal flow is recorded here with a required summary.
+model PilotIntervention {
+  id          String   @id @default(cuid())
+  bookingId   String?
+  kind        String
+  summary     String
+  detail      String?
+  actorUserId String?
+  createdAt   DateTime @default(now())
+
+  booking Booking? @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+
+  @@index([bookingId])
+  @@index([kind, createdAt])
+  @@map("pilot_intervention")
 }
 
 // ===========================================================================
@@ -1546,6 +1634,18 @@ enum OperatorSource {
   PLATFORM
   OWNER_MANDATED
   CUSTOMER_PROVIDED
+}
+
+/// How a quote's mobilisation distance was determined (Workstream E).
+enum DistanceSource {
+  PROVIDER
+  MANUAL
+}
+
+/// Which party a pilot debrief was captured from (Workstream K).
+enum DebriefParty {
+  CUSTOMER
+  SUPPLIER
 }
 
 enum HoldStatus {
@@ -1764,4 +1864,70 @@ model BackgroundJob {
   @@index([queue, status, runAt])
   @@index([type, status])
   @@map("background_job")
+}
+
+// ===========================================================================
+// Feature flags & staged rollouts (Workstream I)
+// ===========================================================================
+
+/// A named flag guarding a material change. The database row — not a constant —
+/// is the source of truth, so a change can be rolled out progressively (scoped
+/// overrides + percentage) and stopped instantly (killSwitch) without a deploy.
+/// Code asks `app.flags.isEnabled(key, context)`; a flag with no row falls back
+/// to its code-declared default (`apps/api/src/lib/flags/registry.ts`) so an
+/// un-seeded database never silently flips default-on behaviour off.
+model FeatureFlag {
+  id           String   @id @default(cuid())
+  /// Stable, greppable identifier, e.g. "geo.live_provider". Never reused.
+  key          String   @unique
+  description  String?
+  /// Master switch. With `enabled=false` the flag is off everywhere except where
+  /// an explicit override turns it on for a specific scope.
+  enabled      Boolean  @default(false)
+  /// Emergency stop. `true` forces the flag off for *everyone*, ignoring every
+  /// override and the rollout percentage — the "make it stop" lever.
+  killSwitch   Boolean  @default(false)
+  /// Percentage rollout (0-100) applied when no override matches. Bucketing is
+  /// deterministic (hash of `key` + the caller's most specific id) so a caller's
+  /// experience is stable across requests, deploys and replicas.
+  rolloutPct   Int      @default(100)
+  /// Deployment profiles the flag applies to (APP_ENV values). Empty = all.
+  environments String[] @default([])
+  createdById  String?
+  updatedById  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  overrides FeatureFlagOverride[]
+
+  @@map("feature_flag")
+}
+
+/// A per-scope override of a flag. At evaluation the most specific scope wins:
+/// USER > ORGANISATION > CITY > CORRIDOR. Percentage and environment scoping are
+/// expressed on the flag itself (`rolloutPct`, `environments`), not here.
+model FeatureFlagOverride {
+  id        String        @id @default(cuid())
+  flagKey   String
+  scopeType FlagScopeType
+  scopeId   String // user id / organisation id / city id / corridor id
+  enabled   Boolean
+  note      String?
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  flag FeatureFlag @relation(fields: [flagKey], references: [key], onDelete: Cascade)
+
+  @@unique([flagKey, scopeType, scopeId])
+  @@index([scopeType, scopeId])
+  @@map("feature_flag_override")
+}
+
+/// The scope an override targets. `GLOBAL` and percentage/environment scoping
+/// are carried on the flag row (`enabled`, `rolloutPct`, `environments`).
+enum FlagScopeType {
+  USER
+  ORGANISATION
+  CITY
+  CORRIDOR
 }

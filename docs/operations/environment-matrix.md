@@ -18,9 +18,17 @@ missing configuration makes the process **exit(1)** before serving traffic.
 | `OBJECT_STORAGE_DRIVER` | `local` | `s3` | `s3` |
 | `PAYMENTS_PROVIDER` | `mock` | `paystack` (test keys) | `paystack` (live keys) |
 | `NOTIFICATIONS_PROVIDER` | `console` | `twilio` (sandbox) | `twilio` (live) |
+| `GEO_PROVIDER` | `manual` (offline) | `google` or `mapbox` | `google` or `mapbox` |
+| `GEO_ROAD_FACTOR` | `1.3` | tuned | tuned |
+| `CHECKIN_LATE_SYNC_HOURS` | `24` | policy-tuned | policy-tuned |
+| `SMS_WEBHOOK_SECRET` | unset (SMS webhook disabled) | set (signed) | set (signed) |
 | `JOBS_WORKER_ENABLED` | `true` (in-process) | `true` or dedicated worker | dedicated worker process |
 | `FINANCE_APPROVAL_THRESHOLD_MINOR` | `50000000` (₦500k) | policy-tuned | policy-tuned |
 | `PAYMENT_AMOUNT_TOLERANCE_MINOR` | `0` | `0` | `0` (exact), raise only on provider advice |
+| `METRICS_ENABLED` | `true` | `true` | `true` |
+| `METRICS_TOKEN` | unset (open `GET /metrics`) | set (scrape bearer) | set (scrape bearer) |
+| `ALERT_WEBHOOK_URL` | unset | on-call sink | on-call sink |
+| `ALERT_WEBHOOK_SECRET` | unset | set (signs deliveries) | set (signs deliveries) |
 | `OTP_DEV_ECHO` | `true` | `false` | `false` |
 | `API_PUBLIC_URL` | `http://localhost:4000` | `https://api.staging.<domain>` | `https://api.<domain>` |
 | `CORS_ORIGINS` | `http://localhost:3000` | staging web origin | production web origin(s) |
@@ -40,9 +48,26 @@ Production refuses to boot when any of these are true:
 - `OBJECT_STORAGE_DRIVER=s3` without `S3_BUCKET`.
 - `PAYMENTS_PROVIDER=paystack` without `PAYSTACK_SECRET_KEY`.
 - `NOTIFICATIONS_PROVIDER=twilio` without `TWILIO_ACCOUNT_SID`/`TWILIO_AUTH_TOKEN`.
+- `GEO_PROVIDER=google` without `GOOGLE_MAPS_API_KEY`.
+- `GEO_PROVIDER=mapbox` without `MAPBOX_ACCESS_TOKEN`.
 
 Provider-credential gaps are **fatal when deployed** (`staging`/`production`) and
 **warnings locally**, so day-to-day development stays frictionless.
+
+## Startup guard rails (warnings, never fatal)
+
+Surfaced loudly at boot but never block a pilot:
+
+- `METRICS_TOKEN` unset while deployed and `METRICS_ENABLED=true` — `/metrics` is
+  publicly scrappable.
+- `ALERT_WEBHOOK_URL` set without `ALERT_WEBHOOK_SECRET` — alert deliveries are
+  not signed (Workstream H).
+- `SMS_WEBHOOK_SECRET` unset — the inbound SMS check-in webhook (`POST
+  /webhooks/sms`) refuses all traffic (HTTP 412) until a secret is configured
+  (Workstream J).
+
+See [observability.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/observability.md)
+and [offline-and-sms.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/offline-and-sms.md).
 
 ## Where each profile's config lives
 

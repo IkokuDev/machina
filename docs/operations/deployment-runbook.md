@@ -71,7 +71,26 @@ curl -sf $BASE/health/ready      | jq .components
 curl -sf $BASE/                  | jq .service
 ```
 
-## 8. Common failures
+## 8. Observability & alerting (Workstream H)
+
+Full reference: [observability.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/observability.md).
+
+- **Scrape endpoint:** `GET /metrics` (Prometheus text). In staging/production set
+  `METRICS_TOKEN` and scrape with `Authorization: Bearer <token>`; the endpoint is
+  open when the token is unset (warned at boot).
+- **Operator board:** `GET /v1/admin/observability` and the `/ops/observability`
+  console — a severity-scored view (queue depth, dead-letters, HTTP error rate,
+  upload/webhook reject rates, p95 latency, job failure rate).
+- **Alerting:** the recurring `alerts.evaluate` job scores the board every 5 min
+  and, on any critical signal, writes the `observability.alert_fired` audit event
+  and POSTs to `ALERT_WEBHOOK_URL` with an `x-alert-signature` HMAC-SHA256 header
+  (`ALERT_WEBHOOK_SECRET`). No sink configured → nothing is dispatched (boot warn).
+- **Per-process counters:** metrics are in-memory per replica. A multi-replica
+  deployment must scrape **every** replica and aggregate; a single scrape sees
+  one process only.
+- **Smoke check:** `curl -sf $BASE/metrics | grep '^abuja_' | head`.
+
+## 9. Common failures
 
 | Symptom | Likely cause | Action |
 | --- | --- | --- |

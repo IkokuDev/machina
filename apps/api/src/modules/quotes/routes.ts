@@ -36,6 +36,11 @@ export async function quoteRoutes(app: FastifyInstance) {
         corridorId: quote.corridorId,
         siteLocationId: quote.siteLocationId,
         siteAddress: quote.siteAddress,
+        siteLatitude: quote.siteLatitude?.toString() ?? null,
+        siteLongitude: quote.siteLongitude?.toString() ?? null,
+        distanceKm: quote.distanceKm?.toString() ?? null,
+        distanceZoneId: quote.distanceZoneId,
+        distanceSource: quote.distanceSource,
         machineCategoryId: quote.machineCategoryId,
         machineClassId: quote.machineClassId,
         attachmentTypeIds: quote.attachmentTypeIds,
@@ -123,9 +128,18 @@ export async function quoteRoutes(app: FastifyInstance) {
       throw badRequest(`Quote is ${quote.status} and can no longer be edited`);
     }
 
-    const { customerOperator, ...rest } = input;
+    const { customerOperator, manualDistanceKm, ...rest } = input;
     const data: Record<string, unknown> = { ...rest };
     if (customerOperator !== undefined) data.customerOperatorJson = customerOperator ?? null;
+
+    // Manual mobilisation-distance override (Workstream E). Setting it marks the
+    // distance as MANUAL so it survives later recomputes; null clears the
+    // override and reverts to the coordinates/provider estimate.
+    if (manualDistanceKm !== undefined) {
+      data.distanceSource = manualDistanceKm === null ? null : "MANUAL";
+      data.distanceKm = manualDistanceKm;
+      data.distanceZoneId = null;
+    }
 
     // Recompute rental length whenever both dates are present.
     const startAt = (data.startAt as Date | null | undefined) ?? quote.startAt;
@@ -136,8 +150,8 @@ export async function quoteRoutes(app: FastifyInstance) {
 
     await app.prisma.quoteSession.update({ where: { id }, data });
     const updated = await app.prisma.quoteSession.findUniqueOrThrow({ where: { id } });
-    const { pricing } = await recomputeQuote(app, updated);
-    await persistQuoteTotals(app, updated, pricing);
+    const { pricing, ctx } = await recomputeQuote(app, updated);
+    await persistQuoteTotals(app, updated, pricing, ctx.distance);
 
     if (input.currentStep !== undefined) {
       await app.track.event({

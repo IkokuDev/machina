@@ -15,6 +15,12 @@ export const updateQuoteSchema = z.object({
   corridorId: nullableId,
   siteLocationId: nullableId,
   siteAddress: z.string().max(400).nullable().optional(),
+  // Site pinning + mobilisation distance (Workstream E). Coordinates are pinned
+  // from a geocode result; `manualDistanceKm` is an operator override that
+  // takes precedence over the provider estimate (send null to clear it).
+  siteLatitude: z.number().min(-90).max(90).nullable().optional(),
+  siteLongitude: z.number().min(-180).max(180).nullable().optional(),
+  manualDistanceKm: z.number().positive().max(5000).nullable().optional(),
   machineCategoryId: nullableId,
   machineClassId: nullableId,
   attachmentTypeIds: z.array(z.string().min(1)).nullable().optional(),

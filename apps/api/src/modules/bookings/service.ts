@@ -6,6 +6,8 @@ import { bookingReference, secureToken } from "../../lib/reference.js";
 import { dispatchNotification, renderTemplate } from "../../lib/notifications.js";
 import { loadQuote, recomputeQuote, resolvePricingContext } from "../quotes/service.js";
 import type { PricingResult } from "../pricing/engine.js";
+import { TERMINAL_BOOKING_STATUSES, evaluateBookingControls } from "../../lib/pilot/index.js";
+import { getPilotConfigView, recordIntervention } from "../pilot/service.js";
 import type { CreateBookingInput } from "./schemas.js";
 
 /** Canonical 12-step dispatch chain (brief §5.6). Order defines sortOrder. */
@@ -96,6 +98,22 @@ export async function createBookingFromQuote(app: FastifyInstance, auth: AuthCon
     where: { id: ctx.machineId },
     include: { supplierProfile: true },
   });
+
+  // --- Controlled-pilot controls (Workstream K, brief Phase 8) --------------
+  // The pilot is human-assisted: a concurrent-booking cap, a manual supplier
+  // verification gate, and a forced PDI above a value threshold. The config is
+  // read live, so arming the pilot never affects historical bookings. When no
+  // `pilot_config` row exists the controls are off and this is a no-op.
+  const pilotConfig = await getPilotConfigView(app);
+  const activeBookingCount = await app.prisma.booking.count({
+    where: { status: { notIn: [...TERMINAL_BOOKING_STATUSES] } },
+  });
+  const control = evaluateBookingControls(pilotConfig, {
+    activeBookingCount,
+    supplierStatus: machine.supplierProfile.status,
+    bookingTotalMinor: pricing.customerTotalMinor,
+  });
+  if (!control.allowed) throw conflict(control.reason ?? "Blocked by pilot controls");
 
   const reference = bookingReference();
   const booking = await app.prisma.booking.create({
@@ -223,6 +241,22 @@ export async function createBookingFromQuote(app: FastifyInstance, auth: AuthCon
     after: { reference, status: booking.status, customerTotalMinor: booking.customerTotalMinor.toString() },
   });
   await app.track.event({ event: "supplier_pinged", actorUserId: auth.userId, cityId: booking.cityId, properties: { bookingId: booking.id, parties: participants.length } });
+
+  // High-value machines require a pre-delivery inspection during the pilot.
+  // The PDI order itself is raised from operations (Workstream E); here we
+  // surface the requirement as a logged intervention so the daily review
+  // catches it before any release.
+  if (control.pdiRequired) {
+    await recordIntervention(
+      app,
+      {
+        bookingId: booking.id,
+        kind: "pdi_required",
+        summary: `Pre-delivery inspection required — total ₦${pricing.customerTotalMinor.toString()} meets the pilot PDI threshold`,
+      },
+      { userId: auth.userId, requestId: "booking.create" },
+    );
+  }
 
   return { booking, duplicate: false };
 }

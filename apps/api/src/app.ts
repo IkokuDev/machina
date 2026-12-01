@@ -7,6 +7,7 @@ import { corsOrigins, env, isProduction } from "./env.js";
 import { prismaPlugin } from "./plugins/prisma.js";
 import { metricsPlugin } from "./plugins/metrics.js";
 import { auditPlugin } from "./plugins/audit.js";
+import { flagsPlugin } from "./plugins/flags.js";
 import { authPlugin } from "./plugins/auth.js";
 import { errorHandlerPlugin } from "./plugins/errors.js";
 import { jobsPlugin } from "./plugins/jobs.js";
@@ -27,6 +28,8 @@ import { paymentRoutes } from "./modules/payments/routes.js";
 import { reportingRoutes } from "./modules/reporting/routes.js";
 import { jobsRoutes } from "./modules/jobs/routes.js";
 import { adminRoutes } from "./modules/admin/routes.js";
+import { flagRoutes } from "./modules/flags/routes.js";
+import { pilotRoutes } from "./modules/pilot/routes.js";
 
 /**
  * Compose the modular monolith. Each domain module registers its own routes;
@@ -93,6 +96,20 @@ export async function buildApp(): Promise<FastifyInstance> {
     }
   });
 
+  // SMS providers post form-encoded bodies by default. Accept them (and keep the
+  // raw body) so the inbound check-in webhook can HMAC-verify what arrived.
+  app.addContentTypeParser(
+    "application/x-www-form-urlencoded",
+    { parseAs: "string" },
+    (request, body, done) => {
+      const raw = typeof body === "string" ? body : body.toString("utf8");
+      request.rawBody = raw;
+      const parsed: Record<string, string> = {};
+      for (const [key, value] of new URLSearchParams(raw)) parsed[key] = value;
+      done(null, parsed);
+    },
+  );
+
   await app.register(helmet, { contentSecurityPolicy: false });
   await app.register(cors, { origin: corsOrigins, credentials: true });
   // Opt-in rate limiting: only routes that declare a `rateLimit` config are limited.
@@ -101,6 +118,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(prismaPlugin);
   await app.register(metricsPlugin);
   await app.register(auditPlugin);
+  await app.register(flagsPlugin);
   await app.register(authPlugin);
   await app.register(errorHandlerPlugin);
   // Background-job runtime (queue + optional embedded worker).
@@ -123,6 +141,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(reportingRoutes);
   await app.register(jobsRoutes);
   await app.register(adminRoutes);
+  await app.register(flagRoutes);
+  await app.register(pilotRoutes);
 
   app.get("/", async () => ({
     service: "abuja-machinery-api",

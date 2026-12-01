@@ -17,9 +17,15 @@ export const ANALYTICS_EVENTS = [
   "pdi_failed",
   "dispatch_milestone_completed",
   "daily_check_in_submitted",
+  "check_in_sync_batch",
+  "check_in_sms_fallback",
   "breakdown_reported",
   "booking_completed",
   "dispute_opened",
+  "feature_flag_changed",
+  "pilot_config_changed",
+  "pilot_intervention_logged",
+  "pilot_debrief_recorded",
 ] as const;
 
 export type AnalyticsEvent = (typeof ANALYTICS_EVENTS)[number];

@@ -53,6 +53,12 @@ export interface QuoteView {
     endAt: string | null;
     rentalDays: number | null;
     fuelMode: string | null;
+    siteAddress: string | null;
+    siteLatitude: string | null;
+    siteLongitude: string | null;
+    distanceKm: string | null;
+    distanceZoneId: string | null;
+    distanceSource: string | null;
   };
   pricing: {
     lines: QuoteLine[];
@@ -240,6 +246,91 @@ export interface ObservabilityBoard {
   queue: Record<string, number>;
 }
 
+// --- Feature flags (Workstream I) -----------------------------------------
+
+export type FlagScopeType = "USER" | "ORGANISATION" | "CITY" | "CORRIDOR";
+
+export interface FlagOverrideView {
+  id: string;
+  scopeType: FlagScopeType;
+  scopeId: string;
+  enabled: boolean;
+  note: string | null;
+  updatedAt: string;
+}
+
+export interface FlagView {
+  id: string;
+  key: string;
+  description: string | null;
+  enabled: boolean;
+  killSwitch: boolean;
+  rolloutPct: number;
+  environments: string[];
+  declared: boolean;
+  defaultEnabled: boolean;
+  overrides: FlagOverrideView[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+// --- Controlled-pilot console (Workstream K) ------------------------------
+
+export interface PilotConfigRow {
+  concurrentBookingCap: number | null;
+  requireVerifiedSupplier: boolean;
+  pdiRequiredAboveMinor: string | null;
+  updatedById: string | null;
+  updatedAt: string | null;
+}
+
+export interface PilotScorecardItem {
+  key: string;
+  label: string;
+  target: number;
+  unit: "count" | "pct";
+  comparator: "gte" | "lte";
+  actual: number | null;
+  met: boolean;
+}
+
+export interface PilotScorecard {
+  items: PilotScorecardItem[];
+  met: number;
+  total: number;
+  allMet: boolean;
+  generatedAt: string;
+}
+
+export interface PilotIntervention {
+  id: string;
+  bookingId: string | null;
+  kind: string;
+  summary: string;
+  detail: string | null;
+  actorUserId: string | null;
+  createdAt: string;
+}
+
+export interface PilotDebrief {
+  id: string;
+  bookingId: string;
+  partyType: "CUSTOMER" | "SUPPLIER";
+  rating: number;
+  wouldRecommend: boolean | null;
+  notes: string | null;
+  recordedById: string | null;
+  createdAt: string;
+}
+
+export interface PilotOverview {
+  config: PilotConfigRow;
+  scorecard: PilotScorecard;
+  debriefCoverage: { completedBookings: number; debriefedBookings: number; outstanding: number };
+  interventions: PilotIntervention[];
+  debriefs: PilotDebrief[];
+}
+
 // --- Admin command centre (Workstream D) ----------------------------------
 
 export type ExceptionSeverity = "critical" | "warning" | "info";
@@ -373,6 +464,50 @@ export interface AdminConfig {
   }[];
 }
 
+// --- Geospatial + site pinning (Workstream E) ------------------------------
+
+export interface GeoPlace {
+  latitude: number;
+  longitude: number;
+  name: string;
+  formattedAddress: string;
+  cityCode?: string;
+  serviceAreaCode?: string;
+  provider: string;
+}
+
+export interface AreaMembershipResult {
+  area: { id: string; code: string; name: string };
+  distanceKm: number;
+  withinRadius: boolean;
+}
+
+export interface GeocodeResult {
+  provider: string;
+  match: GeoPlace | null;
+  city: { id: string; code: string; name: string } | null;
+  serviceArea: AreaMembershipResult | null;
+}
+
+export interface DistanceResult {
+  distanceKm: number;
+  durationMinutes: number | null;
+  source: "provider" | "haversine" | "manual";
+  zone: { id: string; code: string; name: string } | null;
+}
+
+export interface SiteLocationView {
+  id: string;
+  label: string;
+  addressLine: string;
+  cityId: string;
+  serviceAreaId: string | null;
+  latitude: string | null;
+  longitude: string | null;
+  accessNotes: string | null;
+  createdAt: string;
+}
+
 export function getAccessToken(): string | null {
   if (typeof window === "undefined") return null;
   return window.localStorage.getItem(ACCESS_KEY);
@@ -429,6 +564,38 @@ async function request<T>(
   return json as T;
 }
 
+export interface CheckInItemInput {
+  clientGeneratedId?: string;
+  occurredOn: string;
+  status: "ACTIVE_WORK" | "CLIENT_STANDBY" | "MACHINE_BREAKDOWN";
+  hoursWorked?: number | null;
+  hourMeterReading?: number | null;
+  standbyReason?: string | null;
+  breakdownNote?: string | null;
+  notes?: string | null;
+  photoAssetId?: string | null;
+  clientSubmittedAt?: string | null;
+}
+
+export interface CheckInSyncResult {
+  bookingId: string;
+  receivedAt: string;
+  applied: number;
+  updated: number;
+  duplicates: number;
+  merged: number;
+  rejected: number;
+  late: number;
+  results: {
+    index: number;
+    outcome: "applied" | "updated" | "duplicate" | "merged" | "rejected";
+    occurredOn: string;
+    checkInId: string | null;
+    lateSync: boolean;
+    reason?: string;
+  }[];
+}
+
 export const api = {
   requestOtp: (phone: string) =>
     request<{ sent: true; expiresInSeconds: number; devCode?: string }>("/auth/request-otp", {
@@ -453,6 +620,40 @@ export const api = {
     request<{ items: { id: string; code: string; name: string; type: string }[] }>(
       `/v1/locations/cities/${cityCode}/service-areas`,
     ),
+
+  // --- Geospatial adapter + site pinning (Workstream E) --------------------
+  searchPlaces: (q: string, limit?: number) => {
+    const qs = new URLSearchParams({ q });
+    if (limit !== undefined) qs.set("limit", String(limit));
+    return request<{ items: GeoPlace[] }>(`/v1/locations/search?${qs.toString()}`);
+  },
+
+  geocode: (address: string, cityCode?: string) =>
+    request<GeocodeResult>("/v1/locations/geocode", { method: "POST", body: { address, cityCode } }),
+
+  locationDistance: (input: {
+    cityCode: string;
+    from: { latitude: number; longitude: number };
+    to: { latitude: number; longitude: number };
+    manualKm?: number | null;
+  }) => request<DistanceResult>("/v1/locations/distance", { method: "POST", body: input }),
+
+  nearestServiceArea: (cityCode: string, latitude: number, longitude: number) =>
+    request<{ membership: AreaMembershipResult | null }>(
+      `/v1/locations/cities/${cityCode}/nearest-service-area?lat=${latitude}&lng=${longitude}`,
+    ),
+
+  createSite: (input: {
+    label: string;
+    addressLine: string;
+    cityCode: string;
+    latitude?: number;
+    longitude?: number;
+    serviceAreaId?: string;
+    accessNotes?: string;
+  }) => request<SiteLocationView>("/v1/sites", { method: "POST", auth: true, body: input }),
+
+  sites: () => request<{ items: SiteLocationView[] }>("/v1/sites", { auth: true }),
 
   categories: () =>
     request<{ items: { code: string; name: string; classes: { code: string; name: string }[] }[] }>(
@@ -522,6 +723,21 @@ export const api = {
       `/v1/bookings/${bookingId}/milestones/${step}/complete`,
       { method: "POST", auth: true, body: {} },
     ),
+
+  // --- Low-bandwidth check-in (Workstream J) --------------------------------
+  submitCheckIn: (bookingId: string, input: CheckInItemInput) =>
+    request<{ id: string; occurredOn: string; status: string; lateSync: boolean }>(
+      `/v1/bookings/${bookingId}/check-ins`,
+      { method: "POST", auth: true, body: input },
+    ),
+
+  /** Replay a queue of offline check-ins; each item is applied at most once. */
+  syncCheckIns: (bookingId: string, items: CheckInItemInput[], sourceChannel = "SYNC") =>
+    request<CheckInSyncResult>(`/v1/bookings/${bookingId}/check-ins/sync`, {
+      method: "POST",
+      auth: true,
+      body: { items, sourceChannel },
+    }),
 
   schedulePdi: (bookingId: string) =>
     request<{ id: string; status: string }>(`/v1/bookings/${bookingId}/pdi`, {
@@ -785,6 +1001,61 @@ export const api = {
 
   runJobs: () => request<{ processed: number }>("/v1/admin/jobs/run", { method: "POST", auth: true, body: {} }),
 
+  // --- Feature flags (Workstream I) ----------------------------------------
+  flags: () => request<{ items: FlagView[] }>("/v1/admin/flags", { auth: true }),
+
+  createFlag: (input: { key: string; description?: string; enabled?: boolean; rolloutPct?: number }) =>
+    request<FlagView>("/v1/admin/flags", { method: "POST", auth: true, body: input }),
+
+  updateFlag: (
+    key: string,
+    patch: {
+      description?: string | null;
+      enabled?: boolean;
+      killSwitch?: boolean;
+      rolloutPct?: number;
+      environments?: string[];
+      reason?: string;
+    },
+  ) => request<FlagView>(`/v1/admin/flags/${encodeURIComponent(key)}`, { method: "PATCH", auth: true, body: patch }),
+
+  setFlagOverride: (
+    key: string,
+    input: { scopeType: FlagScopeType; scopeId: string; enabled: boolean; note?: string },
+  ) =>
+    request<FlagOverrideView>(`/v1/admin/flags/${encodeURIComponent(key)}/overrides`, {
+      method: "PUT",
+      auth: true,
+      body: input,
+    }),
+
+  removeFlagOverride: (key: string, overrideId: string) =>
+    request<{ id: string; removed: boolean }>(
+      `/v1/admin/flags/${encodeURIComponent(key)}/overrides/${overrideId}`,
+      { method: "DELETE", auth: true },
+    ),
+
   // --- Observability board (Workstream H) ----------------------------------
   observability: () => request<ObservabilityBoard>("/v1/admin/observability", { auth: true }),
+
+  // --- Controlled-pilot console (Workstream K) -----------------------------
+  pilot: () => request<PilotOverview>("/v1/admin/pilot", { auth: true }),
+
+  updatePilotConfig: (patch: {
+    concurrentBookingCap?: number | null;
+    requireVerifiedSupplier?: boolean;
+    pdiRequiredAboveMinor?: number | null;
+    reason?: string;
+  }) => request<PilotConfigRow>("/v1/admin/pilot/config", { method: "PATCH", auth: true, body: patch }),
+
+  recordIntervention: (input: { bookingId?: string; kind: string; summary: string; detail?: string }) =>
+    request<PilotIntervention>("/v1/admin/pilot/interventions", { method: "POST", auth: true, body: input }),
+
+  recordDebrief: (input: {
+    bookingId: string;
+    partyType: "CUSTOMER" | "SUPPLIER";
+    rating: number;
+    wouldRecommend?: boolean;
+    notes?: string;
+  }) => request<PilotDebrief>("/v1/admin/pilot/debriefs", { method: "POST", auth: true, body: input }),
 };
