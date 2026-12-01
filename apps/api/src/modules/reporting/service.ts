@@ -250,6 +250,111 @@ function round(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+export interface ReconciliationFinding {
+  kind: string;
+  severity: "critical" | "warning";
+  bookingId: string | null;
+  reference: string | null;
+  detail: string;
+}
+
+/**
+ * Reconciliation engine (Workstream F). Compares the internal ledger against the
+ * records that should be backed by it — settled payments, paid payouts, paid
+ * refunds — and reports every booking where they disagree. This catches a
+ * missing or duplicated posting that a simple negative-balance check would miss.
+ */
+export async function reconciliationFindings(app: FastifyInstance) {
+  const [ledgerByBooking, paidPayouts, paidRefunds, settledIntents, bookings] = await Promise.all([
+    app.prisma.escrowLedgerEntry.groupBy({
+      by: ["bookingId", "direction", "entryType"],
+      _sum: { amountMinor: true },
+    }),
+    app.prisma.payout.groupBy({ by: ["bookingId"], where: { status: "PAID" }, _sum: { amountMinor: true } }),
+    app.prisma.refund.groupBy({ by: ["bookingId"], where: { status: "PAID" }, _sum: { amountMinor: true } }),
+    app.prisma.paymentIntent.findMany({
+      where: { status: { in: ["HELD", "PARTIALLY_RELEASED", "RELEASED"] } },
+      select: { id: true, reference: true, bookingId: true },
+    }),
+    app.prisma.booking.findMany({ select: { id: true, reference: true } }),
+  ]);
+
+  const referenceById = new Map(bookings.map((b) => [b.id, b.reference]));
+
+  const credits = new Map<string, bigint>();
+  const debits = new Map<string, bigint>();
+  const byType = new Map<string, bigint>();
+  for (const row of ledgerByBooking) {
+    if (!row.bookingId) continue;
+    const amount = row._sum.amountMinor ?? 0n;
+    const map = row.direction === "CREDIT" ? credits : debits;
+    map.set(row.bookingId, (map.get(row.bookingId) ?? 0n) + amount);
+    const key = `${row.bookingId}:${row.entryType}`;
+    byType.set(key, (byType.get(key) ?? 0n) + amount);
+  }
+
+  const findings: ReconciliationFinding[] = [];
+  const hold = (bookingId: string) => (credits.get(bookingId) ?? 0n) - (debits.get(bookingId) ?? 0n);
+
+  // 1. Released more than was ever held (negative escrow balance).
+  for (const bookingId of new Set([...credits.keys(), ...debits.keys()])) {
+    if (hold(bookingId) < 0n) {
+      findings.push({
+        kind: "negative_escrow",
+        severity: "critical",
+        bookingId,
+        reference: referenceById.get(bookingId) ?? null,
+        detail: `Released ${hold(bookingId).toString()} more than was held`,
+      });
+    }
+  }
+
+  // 2. A payment the provider settled with no matching customer charge posted.
+  for (const intent of settledIntents) {
+    if ((byType.get(`${intent.bookingId}:CUSTOMER_CHARGE`) ?? 0n) <= 0n) {
+      findings.push({
+        kind: "held_payment_without_ledger",
+        severity: "critical",
+        bookingId: intent.bookingId,
+        reference: referenceById.get(intent.bookingId) ?? null,
+        detail: `Settled payment ${intent.reference} has no posted customer charge`,
+      });
+    }
+  }
+
+  // 3. Payouts marked PAID that are not backed by ledger debits.
+  for (const row of paidPayouts) {
+    const posted = byType.get(`${row.bookingId}:PAYOUT`) ?? 0n;
+    const paid = row._sum.amountMinor ?? 0n;
+    if (paid > posted) {
+      findings.push({
+        kind: "payout_without_ledger",
+        severity: "critical",
+        bookingId: row.bookingId,
+        reference: referenceById.get(row.bookingId) ?? null,
+        detail: `Paid payouts ${paid.toString()} exceed posted payout debits ${posted.toString()}`,
+      });
+    }
+  }
+
+  // 4. Refunds marked PAID that are not backed by ledger debits.
+  for (const row of paidRefunds) {
+    const posted = byType.get(`${row.bookingId}:REFUND`) ?? 0n;
+    const paid = row._sum.amountMinor ?? 0n;
+    if (paid > posted) {
+      findings.push({
+        kind: "refund_without_ledger",
+        severity: "critical",
+        bookingId: row.bookingId,
+        reference: referenceById.get(row.bookingId) ?? null,
+        detail: `Paid refunds ${paid.toString()} exceed posted refund debits ${posted.toString()}`,
+      });
+    }
+  }
+
+  return { generatedAt: new Date(), findings };
+}
+
 /** Minimal RFC 4180 CSV serialisation for report exports. */
 export function toCsv(rows: Record<string, unknown>[]): string {
   const first = rows[0];

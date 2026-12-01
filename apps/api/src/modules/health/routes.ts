@@ -1,18 +1,83 @@
 import type { FastifyInstance } from "fastify";
+import { env, isProduction } from "../../env.js";
+import { checkStorage } from "../../lib/objectstore/index.js";
+import { getPaymentProvider } from "../../integrations/payments/index.js";
+import { getNotificationProvider } from "../../integrations/notifications/index.js";
 
+interface ComponentHealth {
+  status: "up" | "down" | "degraded";
+  detail?: string;
+}
+
+/**
+ * Health surface (Workstream A). `/health` is a cheap liveness probe for the
+ * load balancer; `/health/ready` checks every external dependency the request
+ * path relies on so an unhealthy dependency fails the deploy/traffic shift
+ * rather than surfacing as user-visible errors.
+ */
 export async function healthRoutes(app: FastifyInstance) {
-  app.get("/health", async (_request, reply) => {
-    return reply.send({ status: "ok", uptimeSeconds: Math.round(process.uptime()) });
-  });
+  app.get("/health", async (_request, reply) =>
+    reply.send({
+      status: "ok",
+      service: env.SERVICE_NAME,
+      appEnv: env.APP_ENV,
+      uptimeSeconds: Math.round(process.uptime()),
+    }),
+  );
 
   app.get("/health/ready", async (_request, reply) => {
+    const components: Record<string, ComponentHealth> = {};
+
     try {
       await app.prisma.$queryRaw`SELECT 1`;
-      return reply.send({ status: "ready", database: "up" });
+      components.database = { status: "up" };
     } catch (err) {
-      return reply
-        .status(503)
-        .send({ status: "not-ready", database: "down", error: (err as Error).message });
+      components.database = { status: "down", detail: (err as Error).message };
     }
+
+    const storage = await checkStorage();
+    components.storage = storage.ok
+      ? { status: "up", detail: storage.driver }
+      : { status: "down", detail: storage.detail };
+
+    // A mock/console provider is acceptable locally but flagged "degraded" so it
+    // is visible in the dependency dashboard rather than silently trusted.
+    const payments = getPaymentProvider();
+    components.payments =
+      payments.name === "mock" && !isProduction
+        ? { status: "degraded", detail: "mock provider" }
+        : { status: "up", detail: payments.name };
+
+    const notifications = getNotificationProvider();
+    components.notifications =
+      notifications.name === "console" && !isProduction
+        ? { status: "degraded", detail: "console provider" }
+        : { status: "up", detail: notifications.name };
+
+    // Durable job store (Workstream B). The request path does not depend on the
+    // worker, so a backlog is "degraded" (visible, not fatal) while a store that
+    // cannot be read is "down". A non-empty dead-letter set is a persistent
+    // failure a human must drain, so it is surfaced the same way.
+    try {
+      const [pending, deadLettered] = await Promise.all([
+        app.prisma.backgroundJob.count({ where: { status: "PENDING" } }),
+        app.prisma.backgroundJob.count({ where: { status: "DEAD_LETTER" } }),
+      ]);
+      const healthy = pending === 0 && deadLettered === 0;
+      components.queue = healthy
+        ? { status: "up", detail: "0 pending, 0 dead-letter" }
+        : { status: "degraded", detail: `${pending} pending, ${deadLettered} dead-letter` };
+    } catch (err) {
+      components.queue = { status: "down", detail: (err as Error).message };
+    }
+
+    const ready = Object.values(components).every((c) => c.status !== "down");
+    return reply.status(ready ? 200 : 503).send({
+      status: ready ? "ready" : "not-ready",
+      service: env.SERVICE_NAME,
+      appEnv: env.APP_ENV,
+      components,
+      checkedAt: new Date().toISOString(),
+    });
   });
 }

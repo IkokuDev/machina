@@ -1,12 +1,19 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { badRequest, conflict, forbidden, notFound } from "@abuja/shared";
+import { badRequest, conflict, forbidden, notFound, unauthorized } from "@abuja/shared";
 import { env } from "../../env.js";
 import { jsonSafe } from "../../lib/json.js";
 import { parseOrThrow } from "../../lib/http.js";
 import { normalisePhone } from "../../lib/crypto.js";
 import { assertSupplierAccess } from "../../lib/tenancy.js";
-import { persistUpload, readUpload } from "../../lib/storage.js";
+import {
+  createSignedUrl,
+  persistUpload,
+  readUpload,
+  safeStorageKey,
+  verifyLocalToken,
+  type StorageDriver,
+} from "../../lib/objectstore/index.js";
 import type { AuthContext } from "../../plugins/auth.js";
 import {
   assetUploadSchema,
@@ -90,6 +97,44 @@ async function kycForScope(app: FastifyInstance, scope: Scope, providedCodes: st
   return { requirements: checklist, missing, complete: missing.length === 0 };
 }
 
+// --- Asset access ----------------------------------------------------------
+
+/** A file is only served once it has a clean (or explicitly skipped) scan. */
+function isServable(scanStatus: string): boolean {
+  return scanStatus === "CLEAN" || scanStatus === "SKIPPED";
+}
+
+/**
+ * Enforce read access to an asset and return the acting user id (when known).
+ * KYC documents are private to their uploader and platform staff; media is
+ * public but withheld unless it scanned clean. A file that failed (or has not
+ * completed) scanning is visible to platform staff only.
+ */
+async function assertAssetReadable(
+  app: FastifyInstance,
+  request: FastifyRequest,
+  asset: { kind: string; uploadedById: string | null; scanStatus: string },
+): Promise<string | null> {
+  let auth: AuthContext | null = null;
+  try {
+    auth = await app.loadAuthContext(request);
+  } catch {
+    auth = null;
+  }
+
+  if (asset.kind === "DOCUMENT") {
+    if (!auth) throw unauthorized("Sign in to download this document");
+    if (!auth.isPlatformStaff && asset.uploadedById !== auth.userId) {
+      throw forbidden("You do not have access to this document");
+    }
+  }
+
+  if (!isServable(asset.scanStatus) && !auth?.isPlatformStaff) {
+    throw forbidden("This file is not available");
+  }
+  return auth?.userId ?? null;
+}
+
 export async function onboardingRoutes(app: FastifyInstance) {
   const selfOnly = { preHandler: app.requirePermission("onboarding:self") };
 
@@ -97,21 +142,53 @@ export async function onboardingRoutes(app: FastifyInstance) {
   // Assets — photo & document upload / retrieval
   // -------------------------------------------------------------------------
 
-  app.post("/v1/assets", { preHandler: app.requirePermission("onboarding:self"), bodyLimit: env.MAX_UPLOAD_BYTES * 2 }, async (request, reply) => {
+  app.post("/v1/assets", { preHandler: app.requirePermission("onboarding:self"), bodyLimit: env.MAX_UPLOAD_BYTES * 2, config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (request, reply) => {
     const auth = request.auth!;
     const input = parseOrThrow(assetUploadSchema, request.body);
-    const persisted = await persistUpload(input.fileName, input.dataBase64);
+    let persisted: Awaited<ReturnType<typeof persistUpload>>;
+    try {
+      persisted = await persistUpload({
+        fileName: input.fileName,
+        dataBase64: input.dataBase64,
+        declaredMime: input.mimeType,
+        kind: input.kind,
+      });
+    } catch (err) {
+      // A rejected upload (size, MIME, kind-mismatch or malware signature) is an
+      // operational signal, so it is counted with its kind before re-throwing.
+      app.metrics.uploadAttempts.inc({ kind: input.kind, result: "rejected" });
+      throw err;
+    }
+    app.metrics.uploadAttempts.inc({ kind: input.kind, result: "success" });
 
     const asset = await app.prisma.asset.create({
       data: {
         kind: input.kind,
         storageKey: persisted.storageKey,
         fileName: input.fileName,
-        mimeType: input.mimeType,
+        mimeType: persisted.mimeType,
         sizeBytes: persisted.sizeBytes,
         checksum: persisted.checksum,
         uploadedById: auth.userId,
+        provider: persisted.provider,
+        scanStatus: persisted.scanStatus,
+        scanDetail: persisted.scanDetail ?? null,
       },
+    });
+
+    await app.audit.record({
+      actorUserId: auth.userId,
+      action: "asset.uploaded",
+      entityType: "Asset",
+      entityId: asset.id,
+      after: {
+        kind: asset.kind,
+        mimeType: asset.mimeType,
+        sizeBytes: asset.sizeBytes.toString(),
+        provider: asset.provider,
+        scanStatus: asset.scanStatus,
+      },
+      requestId: request.id,
     });
 
     return reply.code(201).send(
@@ -120,29 +197,68 @@ export async function onboardingRoutes(app: FastifyInstance) {
         kind: asset.kind,
         fileName: asset.fileName,
         mimeType: asset.mimeType,
+        scanStatus: asset.scanStatus,
         url: `/v1/assets/${asset.id}/content`,
       }),
     );
   });
 
+  /** Mint an expiring, self-authorising URL for the asset's bytes. */
+  app.get<{ Params: { id: string } }>("/v1/assets/:id/url", async (request, reply) => {
+    const asset = await app.prisma.asset.findUnique({ where: { id: request.params.id } });
+    if (!asset || asset.deletedAt) throw notFound("Asset not found");
+    await assertAssetReadable(app, request, asset);
+
+    const url = await createSignedUrl(asset.storageKey, asset.provider as StorageDriver, {
+      ttlSeconds: env.STORAGE_SIGNED_URL_TTL_SECONDS,
+      contentType: asset.mimeType,
+    });
+    return reply.send({ url, expiresInSeconds: env.STORAGE_SIGNED_URL_TTL_SECONDS });
+  });
+
   app.get<{ Params: { id: string } }>("/v1/assets/:id/content", async (request, reply) => {
     const asset = await app.prisma.asset.findUnique({ where: { id: request.params.id } });
-    if (!asset) throw notFound("Asset not found");
+    if (!asset || asset.deletedAt) throw notFound("Asset not found");
+    const actorUserId = await assertAssetReadable(app, request, asset);
 
-    // KYC documents are private: only the uploader or platform staff may read them.
+    const bytes = await readUpload(asset.storageKey, asset.provider as StorageDriver);
     if (asset.kind === "DOCUMENT") {
-      const auth = await app.loadAuthContext(request);
-      if (!auth.isPlatformStaff && asset.uploadedById !== auth.userId) {
-        throw forbidden("You do not have access to this document");
-      }
+      await app.audit.record({
+        actorUserId,
+        action: "asset.downloaded",
+        entityType: "Asset",
+        entityId: asset.id,
+        requestId: request.id,
+      });
     }
-
-    const bytes = await readUpload(asset.storageKey);
     return reply
       .header("content-type", asset.mimeType)
       .header("cache-control", asset.kind === "DOCUMENT" ? "private, no-store" : "public, max-age=3600")
       .send(bytes);
   });
+
+  /**
+   * Local-driver download endpoint. The signed URL minted above points here;
+   * the HMAC token is the authorisation, so no session is required. Only the
+   * local driver uses this — S3 URLs go straight to the bucket.
+   */
+  app.get<{ Params: { key: string }; Querystring: { exp?: string; sig?: string; ct?: string } }>(
+    "/v1/storage/objects/:key",
+    async (request, reply) => {
+      const key = safeStorageKey(request.params.key);
+      const expiresAt = Number(request.query.exp);
+      const signature = String(request.query.sig ?? "");
+      const contentType = String(request.query.ct ?? "");
+      if (!verifyLocalToken(key, expiresAt, signature, contentType)) {
+        throw forbidden("This download link is invalid or has expired");
+      }
+      const bytes = await readUpload(key, "local");
+      return reply
+        .header("content-type", contentType || "application/octet-stream")
+        .header("cache-control", "private, no-store")
+        .send(bytes);
+    },
+  );
 
   // -------------------------------------------------------------------------
   // Overview — everything I own, with KYC status

@@ -18,6 +18,15 @@ async function main() {
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
+  // Never let an async failure become a silent zombie process.
+  process.on("unhandledRejection", (reason) => {
+    app.log.error({ err: reason }, "unhandled promise rejection");
+  });
+  process.on("uncaughtException", (err) => {
+    app.log.fatal({ err }, "uncaught exception — shutting down");
+    void shutdown("uncaughtException");
+  });
+
   try {
     await app.listen({ host: env.API_HOST, port: env.API_PORT });
     app.log.info(`API ready at ${env.API_PUBLIC_URL}`);

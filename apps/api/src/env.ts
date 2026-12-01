@@ -3,9 +3,15 @@ import { z } from "zod";
 /**
  * Environment contract. Fail fast at boot rather than discovering a missing
  * secret halfway through a payment flow.
+ *
+ * `APP_ENV` selects the deployment profile (local / staging / production) and is
+ * deliberately separate from `NODE_ENV`, so a staging deployment can still run
+ * optimised (`NODE_ENV=production`) code while remaining clearly "not live".
  */
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  APP_ENV: z.enum(["local", "staging", "production"]).default("local"),
+  SERVICE_NAME: z.string().default("abuja-machinery-api"),
 
   API_HOST: z.string().default("0.0.0.0"),
   API_PORT: z.coerce.number().int().positive().default(4000),
@@ -15,10 +21,30 @@ const envSchema = z.object({
 
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
 
-  // Local object-store stand-in for uploaded photos & KYC documents. In
-  // staging/production this is replaced by an S3-compatible bucket.
+  // Object storage for uploaded photos, KYC documents & evidence (Workstream C).
+  // `local` writes to UPLOADS_DIR on disk (dev); `s3` targets any S3-compatible
+  // bucket (AWS S3, Cloudflare R2, MinIO) and serves expiring signed URLs.
+  OBJECT_STORAGE_DRIVER: z.enum(["local", "s3"]).default("local"),
   UPLOADS_DIR: z.string().default("./uploads"),
   MAX_UPLOAD_BYTES: z.coerce.number().int().positive().default(8 * 1024 * 1024),
+  /** Lifetime of a signed download URL. Keep short: URLs are bearer tokens. */
+  STORAGE_SIGNED_URL_TTL_SECONDS: z.coerce.number().int().positive().default(900),
+  /** Comma-separated MIME allow-list override; empty uses the built-in set. */
+  STORAGE_ALLOWED_MIME: z.string().optional(),
+  /** Malware/file-type scanner: `signature` (built-in) or `none`. */
+  STORAGE_SCANNER: z.enum(["signature", "none"]).default("signature"),
+
+  // S3-compatible backend (used when OBJECT_STORAGE_DRIVER=s3).
+  S3_BUCKET: z.string().optional(),
+  S3_REGION: z.string().default("auto"),
+  S3_ENDPOINT: z.string().url().optional(),
+  S3_ACCESS_KEY_ID: z.string().optional(),
+  S3_SECRET_ACCESS_KEY: z.string().optional(),
+  /** MinIO/R2 need path-style addressing; AWS S3 uses virtual-host style. */
+  S3_FORCE_PATH_STYLE: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true"),
 
   JWT_SECRET: z.string().min(16, "JWT_SECRET must be at least 16 characters"),
   JWT_EXPIRES_IN: z.string().default("12h"),
@@ -40,11 +66,38 @@ const envSchema = z.object({
   PAYSTACK_PUBLIC_KEY: z.string().optional(),
   PAYSTACK_WEBHOOK_SECRET: z.string().optional(),
 
+  // Financial dual control (Workstream F). A payout release or refund at or
+  // above this amount (minor units) must be approved by a *different* user
+  // before it can be executed. 50_000_000 kobo = ₦500,000.
+  FINANCE_APPROVAL_THRESHOLD_MINOR: z.coerce.number().int().nonnegative().default(50_000_000),
+  /** Tolerance (minor units) allowed between a provider payment and the amount due. */
+  PAYMENT_AMOUNT_TOLERANCE_MINOR: z.coerce.number().int().nonnegative().default(0),
+
   ANALYTICS_ENABLED: z
     .enum(["true", "false"])
     .default("true")
     .transform((v) => v === "true"),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
+
+  // Observability (Workstream H). `GET /metrics` exposes Prometheus text; when
+  // METRICS_TOKEN is set the scrape must present it as a bearer token. The alert
+  // webhook receives a POST when the operational board has a critical signal.
+  METRICS_ENABLED: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true"),
+  METRICS_TOKEN: z.string().optional(),
+  ALERT_WEBHOOK_URL: z.string().url().optional(),
+  ALERT_WEBHOOK_SECRET: z.string().optional(),
+
+  // Background jobs (Workstream B). Set JOBS_WORKER_ENABLED=false to run the
+  // API without an embedded worker (e.g. when a dedicated worker process runs).
+  JOBS_WORKER_ENABLED: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true"),
+  JOBS_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(2000),
+  JOBS_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(5),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -60,21 +113,88 @@ if (!parsed.success) {
 
 export const env = parsed.data;
 
-export const isProduction = env.NODE_ENV === "production";
+export const isProduction = env.APP_ENV === "production" || env.NODE_ENV === "production";
+export const isStaging = env.APP_ENV === "staging";
 export const isTest = env.NODE_ENV === "test";
+/** True whenever we are running somewhere other than a developer machine. */
+export const isDeployed = isProduction || isStaging;
 
 export const corsOrigins = env.CORS_ORIGINS.split(",")
   .map((o) => o.trim())
   .filter(Boolean);
 
-// Guard rail: never run "live" providers without their credentials.
-if (env.PAYMENTS_PROVIDER === "paystack" && !env.PAYSTACK_SECRET_KEY && !isTest) {
-  // eslint-disable-next-line no-console
-  console.warn("[env] PAYMENTS_PROVIDER=paystack but PAYSTACK_SECRET_KEY is empty");
+/**
+ * Startup guard rails (Workstream A). In production every problem is fatal; in
+ * staging provider-credential gaps are fatal but cosmetic drift is a warning; on
+ * a local machine everything is a warning so day-to-day development stays easy.
+ */
+const fatal: string[] = [];
+const warnings: string[] = [];
+
+if (isProduction) {
+  if (/change[-_]?me|please[-_]?use/i.test(env.JWT_SECRET)) {
+    fatal.push("JWT_SECRET is still the placeholder value");
+  }
+  if (env.OTP_DEV_ECHO) fatal.push("OTP_DEV_ECHO must be false in production");
+  if (corsOrigins.some((o) => /localhost|127\.0\.0\.1/.test(o))) {
+    fatal.push("CORS_ORIGINS must not contain localhost in production");
+  }
+  if (!env.API_PUBLIC_URL.startsWith("https://")) fatal.push("API_PUBLIC_URL must use https in production");
+  if (env.PAYMENTS_PROVIDER === "mock") fatal.push("PAYMENTS_PROVIDER must not be 'mock' in production");
+  if (env.NOTIFICATIONS_PROVIDER === "console") {
+    fatal.push("NOTIFICATIONS_PROVIDER must not be 'console' in production");
+  }
+  if (env.OBJECT_STORAGE_DRIVER === "local") {
+    fatal.push("OBJECT_STORAGE_DRIVER must not be 'local' in production");
+  }
 }
-if (env.NOTIFICATIONS_PROVIDER === "twilio" && (!env.TWILIO_ACCOUNT_SID || !env.TWILIO_AUTH_TOKEN)) {
+
+// Provider credentials: fatal when deployed, warning locally.
+const providerTarget = isDeployed ? fatal : warnings;
+if (env.PAYMENTS_PROVIDER === "paystack" && !env.PAYSTACK_SECRET_KEY) {
+  providerTarget.push("PAYSTACK_SECRET_KEY is required when PAYMENTS_PROVIDER=paystack");
+}
+if (
+  env.NOTIFICATIONS_PROVIDER === "twilio" &&
+  (!env.TWILIO_ACCOUNT_SID || !env.TWILIO_AUTH_TOKEN)
+) {
+  providerTarget.push("Twilio credentials are required when NOTIFICATIONS_PROVIDER=twilio");
+}
+if (env.OBJECT_STORAGE_DRIVER === "s3" && !env.S3_BUCKET) {
+  providerTarget.push("S3_BUCKET is required when OBJECT_STORAGE_DRIVER=s3");
+}
+if (
+  env.OBJECT_STORAGE_DRIVER === "s3" &&
+  (!env.S3_ACCESS_KEY_ID || !env.S3_SECRET_ACCESS_KEY)
+) {
+  // Allowed when the runtime supplies credentials via an instance role; flagged
+  // so a misconfigured deployment is visible rather than silently anonymous.
+  providerTarget.push(
+    "S3_ACCESS_KEY_ID/S3_SECRET_ACCESS_KEY are unset; relying on ambient (instance-role) credentials",
+  );
+}
+if (isDeployed && env.STORAGE_SCANNER === "none") {
+  warnings.push("STORAGE_SCANNER=none disables malware scanning; enable it for production");
+}
+// Observability: an unauthenticated `/metrics` is a minor information leak, and
+// an unsigned alert webhook can be spoofed. Both are warnings, not fatal, so a
+// pilot is not blocked, but they are surfaced loudly.
+if (isDeployed && env.METRICS_ENABLED && !env.METRICS_TOKEN) {
+  warnings.push("METRICS_TOKEN is unset; /metrics is publicly scrappable when deployed");
+}
+if (env.ALERT_WEBHOOK_URL && !env.ALERT_WEBHOOK_SECRET) {
+  warnings.push("ALERT_WEBHOOK_SECRET is unset; alert deliveries are not signed");
+}
+
+if (warnings.length > 0) {
   // eslint-disable-next-line no-console
-  console.warn("[env] NOTIFICATIONS_PROVIDER=twilio but Twilio credentials are incomplete");
+  console.warn(`[env] configuration warnings:\n${warnings.map((w) => `  - ${w}`).join("\n")}`);
+}
+
+if (fatal.length > 0) {
+  // eslint-disable-next-line no-console
+  console.error(`Environment configuration refused to start:\n${fatal.map((p) => `  - ${p}`).join("\n")}`);
+  process.exit(1);
 }
 
 export type Env = typeof env;

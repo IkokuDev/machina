@@ -1,0 +1,86 @@
+name: CI
+
+# Workstream G — the gate every change passes before it can be deployed: install,
+# schema validation, type-check, unit + end-to-end tests, production build, and a
+# dependency security audit. The e2e suite spins up its own embedded PostgreSQL,
+# so no service container is required.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # pnpm reads this for the store location used by the setup-node cache.
+  PNPM_HOME: ~/.local/share/pnpm
+
+jobs:
+  verify:
+    name: typecheck · test · build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # env.ts validates process.env at import time; the app, prisma CLI and
+      # tests all expect a root `.env`. The template carries safe local values.
+      - name: Prepare environment file
+        run: cp .env.example .env
+
+      - name: Generate Prisma client
+        run: pnpm generate
+
+      - name: Validate Prisma schema
+        run: pnpm --filter @abuja/db exec prisma validate --schema prisma/schema.prisma
+
+      - name: Type-check
+        run: pnpm typecheck
+
+      - name: Unit tests
+        run: pnpm --filter @abuja/api test:unit
+
+      # Boots embedded PostgreSQL, applies the real migrations, runs the seed and
+      # drives the real HTTP stack (happy path + failure paths). No Docker.
+      - name: End-to-end tests
+        run: pnpm --filter @abuja/api test:e2e
+
+      - name: Build
+        run: pnpm build
+
+  security:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Fails the build on any high or critical advisory in the dependency tree.
+      # Lower-severity findings stay visible via `pnpm audit` in the logs.
+      - name: Audit (fail on high/critical)
+        run: pnpm audit --audit-level high

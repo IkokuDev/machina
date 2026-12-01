@@ -11,6 +11,11 @@ export const releasePayoutSchema = z.object({
   reason: z.string().min(3).max(500).optional(),
 });
 
+/** Second-approver sign-off for a payout release or refund (Workstream F). */
+export const approveFinanceSchema = z.object({
+  note: z.string().max(500).optional(),
+});
+
 export const createRefundSchema = z.object({
   amountMinor: z
     .union([z.string().regex(/^\d+$/), z.number().int().nonnegative()])

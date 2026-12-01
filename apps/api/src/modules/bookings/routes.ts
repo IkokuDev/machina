@@ -168,7 +168,7 @@ export async function bookingRoutes(app: FastifyInstance) {
   );
 
   // --- Public, tokenised confirmation link ---------------------------------
-  app.get("/v1/bookings/confirm/:token", async (request, reply) => {
+  app.get("/v1/bookings/confirm/:token", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (request, reply) => {
     const { token } = request.params as { token: string };
     const participant = await app.prisma.bookingParticipant.findUnique({
       where: { token },
@@ -188,7 +188,7 @@ export async function bookingRoutes(app: FastifyInstance) {
     );
   });
 
-  app.post("/v1/bookings/confirm/:token", async (request, reply) => {
+  app.post("/v1/bookings/confirm/:token", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (request, reply) => {
     const { token } = request.params as { token: string };
     const input = parseOrThrow(participantDecisionSchema, request.body);
     const result = await resolveParticipant(app, token, input.decision, input.reason);

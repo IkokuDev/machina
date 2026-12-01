@@ -203,6 +203,176 @@ export interface DirectoryLowbed {
 }
 
 
+export interface BackgroundJobView {
+  id: string;
+  queue: string;
+  type: string;
+  status: string;
+  priority: number;
+  runAt: string;
+  attempts: number;
+  maxAttempts: number;
+  lastError: string | null;
+  payloadJson: unknown;
+  resultJson: unknown;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+}
+
+// --- Observability board (Workstream H) -----------------------------------
+
+export type SignalSeverity = "ok" | "warning" | "critical";
+
+export interface ObservabilitySignal {
+  key: string;
+  label: string;
+  severity: SignalSeverity;
+  value: string;
+  detail: string;
+  href: string | null;
+}
+
+export interface ObservabilityBoard {
+  generatedAt: string;
+  summary: Record<SignalSeverity, number>;
+  signals: ObservabilitySignal[];
+  queue: Record<string, number>;
+}
+
+// --- Admin command centre (Workstream D) ----------------------------------
+
+export type ExceptionSeverity = "critical" | "warning" | "info";
+
+export interface AdminExceptionCount {
+  kind: string;
+  label: string;
+  severity: ExceptionSeverity;
+  count: number;
+  href: string;
+}
+
+export interface AdminExceptionRow {
+  kind: string;
+  severity: ExceptionSeverity;
+  label: string;
+  entityType: string;
+  entityId: string;
+  bookingId: string | null;
+  reference: string | null;
+  title: string;
+  detail: string | null;
+  ageMinutes: number;
+  href: string;
+}
+
+export interface AdminOverview {
+  generatedAt: string;
+  total: number;
+  bySeverity: Record<ExceptionSeverity, number>;
+  exceptions: AdminExceptionCount[];
+}
+
+export interface AdminFinance {
+  escrow: { creditedMinor: string; releasedMinor: string; heldMinor: string };
+  payouts: {
+    byStatus: { status: string; count: number; amountMinor: string }[];
+    awaitingRelease: {
+      count: number;
+      totalMinor: string;
+      items: {
+        id: string;
+        bookingId: string;
+        reference: string;
+        payeeType: string;
+        status: string;
+        amountMinor: string;
+        currencyCode: string;
+        createdAt: string;
+      }[];
+    };
+  };
+  refunds: {
+    byStatus: { status: string; count: number; amountMinor: string }[];
+    pending: {
+      count: number;
+      totalMinor: string;
+      items: {
+        id: string;
+        bookingId: string;
+        reference: string;
+        status: string;
+        amountMinor: string;
+        currencyCode: string;
+        reason: string | null;
+        createdAt: string;
+      }[];
+    };
+  };
+  reconciliation: {
+    flaggedBookings: number;
+    escrowBalanceMinor: string;
+    discrepancies: { bookingId: string; reference: string | null; escrowBalanceMinor: string }[];
+    findings: { kind: string; severity: string; bookingId: string | null; reference: string | null; detail: string }[];
+  };
+}
+
+export interface AdminCompliance {
+  suppliers: {
+    count: number;
+    items: {
+      id: string;
+      displayName: string;
+      type: string;
+      status: string;
+      organisationName: string;
+      documents: number;
+      machines: number;
+      operators: number;
+      lowbeds: number;
+      createdAt: string;
+    }[];
+  };
+  documents: {
+    count: number;
+    items: {
+      id: string;
+      supplierProfileId: string;
+      supplierName: string;
+      docCode: string;
+      number: string | null;
+      expiresAt: string | null;
+      assetId: string | null;
+      createdAt: string;
+    }[];
+  };
+}
+
+export interface AdminConfig {
+  cities: {
+    id: string;
+    code: string;
+    name: string;
+    currencyCode: string;
+    timeZoneCode: string;
+    country: string;
+    region: string;
+    serviceAreas: { code: string; name: string; type: string }[];
+    corridors: { code: string; name: string }[];
+    distanceZones: { code: string; name: string; minKm: string | null; maxKm: string | null }[];
+    operatingHours: { dayOfWeek: number; openMinute: number; closeMinute: number; isClosed: boolean }[];
+  }[];
+  activePolicies: {
+    id: string;
+    name: string;
+    version: number;
+    currencyCode: string;
+    cityId: string | null;
+    effectiveFrom: string;
+    rules: { key: string; value: unknown; description: string | null }[];
+  }[];
+}
+
 export function getAccessToken(): string | null {
   if (typeof window === "undefined") return null;
   return window.localStorage.getItem(ACCESS_KEY);
@@ -381,6 +551,41 @@ export const api = {
       body: { reason },
     }),
 
+  approvePayout: (payoutId: string) =>
+    request<{ id: string; status: string }>(`/v1/payouts/${payoutId}/approve`, {
+      method: "POST",
+      auth: true,
+      body: {},
+    }),
+
+  processRefund: (refundId: string) =>
+    request<{ id: string; status: string }>(`/v1/refunds/${refundId}/process`, {
+      method: "POST",
+      auth: true,
+      body: {},
+    }),
+
+  approveRefund: (refundId: string) =>
+    request<{ id: string; status: string }>(`/v1/refunds/${refundId}/approve`, {
+      method: "POST",
+      auth: true,
+      body: {},
+    }),
+
+  verifySupplier: (supplierId: string, decision: "VERIFIED" | "REJECTED" | "SUSPENDED", reason?: string) =>
+    request<{ id: string; status: string }>(`/v1/supply/suppliers/${supplierId}/verify`, {
+      method: "POST",
+      auth: true,
+      body: { decision, reason },
+    }),
+
+  reviewDocument: (documentId: string, status: "APPROVED" | "REJECTED" | "EXPIRED", rejectionReason?: string) =>
+    request<{ id: string; status: string }>(`/v1/supply/documents/${documentId}`, {
+      method: "PATCH",
+      auth: true,
+      body: { status, rejectionReason },
+    }),
+
   ledger: (bookingId: string) =>
     request<{ items: { id: string; entryType: string; direction: string; amountMinor: string; description: string | null }[] }>(
       `/v1/bookings/${bookingId}/ledger`,
@@ -393,6 +598,27 @@ export const api = {
       finance: { gmvMinor: string; platformTakeMinor: string; netTakeRatePct: number; escrow: { heldMinor: string } };
       operations: { pdiPending: number; disputes: Record<string, number>; incidents: Record<string, number> };
     }>("/v1/admin/dashboard", { auth: true }),
+
+  // --- Admin command centre (Workstream D) ---------------------------------
+  adminOverview: () => request<AdminOverview>("/v1/admin/overview", { auth: true }),
+
+  adminExceptions: (params: { kind?: string; limit?: number } = {}) => {
+    const qs = new URLSearchParams(
+      Object.entries(params)
+        .filter(([, v]) => v !== undefined && v !== "")
+        .map(([k, v]) => [k, String(v)]),
+    ).toString();
+    return request<{ generatedAt: string; items: AdminExceptionRow[] }>(
+      `/v1/admin/exceptions${qs ? `?${qs}` : ""}`,
+      { auth: true },
+    );
+  },
+
+  adminFinance: () => request<AdminFinance>("/v1/admin/finance", { auth: true }),
+
+  adminCompliance: () => request<AdminCompliance>("/v1/admin/compliance", { auth: true }),
+
+  adminConfig: () => request<AdminConfig>("/v1/admin/config", { auth: true }),
 
   // --- Supply onboarding (self-service) ------------------------------------
   onboardingMe: () => request<OnboardingOverview>("/v1/onboarding/me", { auth: true }),
@@ -539,4 +765,26 @@ export const api = {
       method: "POST",
       body: { decision, reason },
     }),
+
+  // --- Background jobs (ops console) ---------------------------------------
+  jobs: (params: { status?: string; type?: string; limit?: number } = {}) => {
+    const qs = new URLSearchParams(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== "") as [string, string][],
+    ).toString();
+    return request<{ items: BackgroundJobView[]; stats: Record<string, number> }>(
+      `/v1/admin/jobs${qs ? `?${qs}` : ""}`,
+      { auth: true },
+    );
+  },
+
+  retryJob: (id: string) =>
+    request<BackgroundJobView>(`/v1/admin/jobs/${id}/retry`, { method: "POST", auth: true, body: {} }),
+
+  cancelJob: (id: string) =>
+    request<BackgroundJobView>(`/v1/admin/jobs/${id}/cancel`, { method: "POST", auth: true, body: {} }),
+
+  runJobs: () => request<{ processed: number }>("/v1/admin/jobs/run", { method: "POST", auth: true, body: {} }),
+
+  // --- Observability board (Workstream H) ----------------------------------
+  observability: () => request<ObservabilityBoard>("/v1/admin/observability", { auth: true }),
 };

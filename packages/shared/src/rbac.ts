@@ -72,7 +72,9 @@ export const PERMISSIONS = [
   "ledger:read",
   "payout:read",
   "payout:release",
+  "payout:approve",
   "refund:manage",
+  "refund:approve",
   "dispute:open",
   "dispute:read",
   "dispute:manage",
@@ -81,6 +83,11 @@ export const PERMISSIONS = [
   "config:read",
   "config:manage",
   "override:execute",
+  // Background-job console (Workstream B).
+  "job:read",
+  "job:manage",
+  // Observability board (Workstream H).
+  "observability:read",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -153,6 +160,9 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "report:read",
     "config:read",
     "override:execute",
+    "job:read",
+    "job:manage",
+    "observability:read",
   ],
   FINANCE_ADMIN: [
     "org:read",
@@ -162,11 +172,15 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "ledger:read",
     "payout:read",
     "payout:release",
+    "payout:approve",
     "refund:manage",
+    "refund:approve",
     "dispute:read",
     "audit:read",
     "report:read",
     "config:read",
+    "job:read",
+    "observability:read",
   ],
   COMPLIANCE_ADMIN: [
     "org:read",
@@ -178,6 +192,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "technician:read",
     "audit:read",
     "report:read",
+    "observability:read",
   ],
   COMPANY_ADMIN: COMPANY_ADMIN_PERMISSIONS,
   CUSTOMER: CUSTOMER_PERMISSIONS,

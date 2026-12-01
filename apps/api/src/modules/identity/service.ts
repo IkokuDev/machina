@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { unauthorized, newOtp, permissionsForRoles, type Permission, type Role } from "@abuja/shared";
-import { env } from "../../env.js";
+import { env, isProduction, isStaging } from "../../env.js";
 import { hashSecret, newOpaqueToken, normalisePhone, sha256Hex, verifySecret } from "../../lib/crypto.js";
 import { dispatchNotification, renderTemplate } from "../../lib/notifications.js";
 import type { VerifyOtpInput } from "./schemas.js";
@@ -54,7 +54,8 @@ export async function requestOtp(app: FastifyInstance, phoneRaw: string) {
     relatedType: "OtpChallenge",
   });
 
-  const devEcho = env.OTP_DEV_ECHO && env.NODE_ENV !== "production";
+  // Never leak the OTP outside a local/dev machine (staging included).
+  const devEcho = env.OTP_DEV_ECHO && !isProduction && !isStaging;
   return { sent: true, expiresInSeconds: env.OTP_TTL_SECONDS, ...(devEcho ? { devCode: code } : {}) };
 }
 

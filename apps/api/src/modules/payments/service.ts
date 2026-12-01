@@ -109,8 +109,17 @@ export async function applyPaymentSuccess(
   const settled: PaymentStatus[] = ["CAPTURED", "HELD", "PARTIALLY_RELEASED", "RELEASED"];
   if (settled.includes(intent.status as PaymentStatus)) return { alreadyApplied: true, intent };
 
-  if (BigInt(payload.amountMinor) > 0n && BigInt(payload.amountMinor) < intent.amountMinor) {
-    throw badRequest("Paid amount is less than the amount due");
+  // Amount bounds (Workstream F): a settled payment must match the amount due.
+  // An amount of 0 means the provider did not report one — treated as unknown so
+  // providers that omit it on verify/webhook still settle.
+  const paidMinor = BigInt(payload.amountMinor);
+  if (paidMinor > 0n) {
+    if (paidMinor < intent.amountMinor) {
+      throw badRequest("Paid amount is less than the amount due");
+    }
+    if (paidMinor - intent.amountMinor > BigInt(env.PAYMENT_AMOUNT_TOLERANCE_MINOR)) {
+      throw badRequest("Paid amount exceeds the amount due beyond the allowed tolerance");
+    }
   }
 
   // Walk the payment state machine to HELD (funds captured and escrowed).
@@ -243,7 +252,19 @@ export async function createPayoutsForBooking(app: FastifyInstance, bookingId: s
   if (rows.length > 0) await app.prisma.payout.createMany({ data: rows });
 }
 
-/** Release a pending payout to its payee. Manual action always carries a reason. */
+/**
+ * The amount (minor units) at or above which a payout release or refund needs a
+ * second, different approver (Workstream F). Read from env at call time.
+ */
+export function financeApprovalThresholdMinor(): bigint {
+  return BigInt(env.FINANCE_APPROVAL_THRESHOLD_MINOR);
+}
+
+/**
+ * Release a pending payout to its payee. Amounts at or above the approval
+ * threshold require a second, different user to approve first (dual control);
+ * smaller amounts are single-control. Manual action always carries a reason.
+ */
 export async function releasePayout(app: FastifyInstance, auth: AuthContext, payoutId: string, reason?: string) {
   const payout = await app.prisma.payout.findUnique({ where: { id: payoutId } });
   if (!payout) throw notFound("Payout not found");
@@ -252,9 +273,32 @@ export async function releasePayout(app: FastifyInstance, auth: AuthContext, pay
     throw conflict(`Payout is ${payout.status} and cannot be released`);
   }
 
+  if (payout.amountMinor >= financeApprovalThresholdMinor()) {
+    // Record who is asking, then require a different user's approval.
+    if (!payout.requestedById) {
+      await app.prisma.payout.update({ where: { id: payout.id }, data: { requestedById: auth.userId } });
+    }
+    const requester = payout.requestedById ?? auth.userId;
+    if (!payout.approvedById) {
+      throw conflict(
+        `Payout of ${payout.currencyCode} ${payout.amountMinor.toString()} exceeds the approval threshold and must be approved by a second finance approver`,
+      );
+    }
+    if (payout.approvedById === requester) {
+      throw conflict("Payout was approved by the same user who requested it; a second approver is required");
+    }
+  }
+
   const updated = await app.prisma.payout.update({
     where: { id: payoutId },
-    data: { status: "PAID", approvedById: auth.userId, approvedAt: new Date(), paidAt: new Date(), notes: reason ?? payout.notes },
+    data: {
+      status: "PAID",
+      requestedById: payout.requestedById ?? auth.userId,
+      approvedById: payout.approvedById ?? auth.userId,
+      approvedAt: payout.approvedAt ?? new Date(),
+      paidAt: new Date(),
+      notes: reason ?? payout.notes,
+    },
   });
 
   await postLedger(app, [
@@ -283,6 +327,33 @@ export async function releasePayout(app: FastifyInstance, auth: AuthContext, pay
   return updated;
 }
 
+/** Second-approver sign-off for a payout above the threshold (Workstream F). */
+export async function approvePayout(app: FastifyInstance, auth: AuthContext, payoutId: string) {
+  const payout = await app.prisma.payout.findUnique({ where: { id: payoutId } });
+  if (!payout) throw notFound("Payout not found");
+  if (payout.status === "PAID") throw conflict("Payout is already paid");
+  if (payout.approvedById) return payout; // idempotent
+  if (payout.requestedById && payout.requestedById === auth.userId) {
+    throw forbidden("You cannot approve a payout you requested; a second approver is required");
+  }
+
+  const updated = await app.prisma.payout.update({
+    where: { id: payout.id },
+    data: { status: "APPROVED", approvedById: auth.userId, approvedAt: new Date() },
+  });
+
+  await app.audit.record({
+    actorUserId: auth.userId,
+    action: "payout.approved",
+    entityType: "Payout",
+    entityId: payout.id,
+    before: { status: payout.status },
+    after: { status: "APPROVED", amountMinor: payout.amountMinor.toString() },
+  });
+
+  return updated;
+}
+
 export async function createRefund(
   app: FastifyInstance,
   auth: AuthContext,
@@ -304,6 +375,7 @@ export async function createRefund(
       currencyCode: booking.currencyCode,
       status: "PENDING",
       reason,
+      requestedById: auth.userId,
     },
   });
 
@@ -318,11 +390,52 @@ export async function createRefund(
   return refund;
 }
 
-/** Approve and process a refund through the payment provider. */
+/** Second-approver sign-off for a refund above the threshold (Workstream F). */
+export async function approveRefund(app: FastifyInstance, auth: AuthContext, refundId: string) {
+  const refund = await app.prisma.refund.findUnique({ where: { id: refundId } });
+  if (!refund) throw notFound("Refund not found");
+  if (refund.status === "PAID") throw conflict("Refund is already processed");
+  if (refund.approvedById) return refund; // idempotent
+  if (refund.requestedById && refund.requestedById === auth.userId) {
+    throw forbidden("You cannot approve a refund you requested; a second approver is required");
+  }
+
+  const updated = await app.prisma.refund.update({
+    where: { id: refund.id },
+    data: { status: "APPROVED", approvedById: auth.userId, approvedAt: new Date() },
+  });
+
+  await app.audit.record({
+    actorUserId: auth.userId,
+    action: "refund.approved",
+    entityType: "Refund",
+    entityId: refund.id,
+    before: { status: refund.status },
+    after: { status: "APPROVED", amountMinor: refund.amountMinor.toString() },
+  });
+
+  return updated;
+}
+
+/**
+ * Approve and process a refund through the payment provider. Refunds at or above
+ * the approval threshold require a second, different approver first (Workstream F).
+ */
 export async function processRefund(app: FastifyInstance, auth: AuthContext, refundId: string) {
   const refund = await app.prisma.refund.findUnique({ where: { id: refundId } });
   if (!refund) throw notFound("Refund not found");
   if (refund.status === "PAID") return refund;
+
+  if (refund.amountMinor >= financeApprovalThresholdMinor()) {
+    if (!refund.approvedById) {
+      throw conflict(
+        `Refund of ${refund.currencyCode} ${refund.amountMinor.toString()} exceeds the approval threshold and must be approved by a second finance approver`,
+      );
+    }
+    if (refund.approvedById === refund.requestedById) {
+      throw conflict("Refund was approved by the same user who requested it; a second approver is required");
+    }
+  }
 
   const booking = await app.prisma.booking.findUniqueOrThrow({ where: { id: refund.bookingId } });
   const intent = await app.prisma.paymentIntent.findFirst({

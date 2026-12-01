@@ -1,13 +1,17 @@
+import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
 import { corsOrigins, env, isProduction } from "./env.js";
 import { prismaPlugin } from "./plugins/prisma.js";
+import { metricsPlugin } from "./plugins/metrics.js";
 import { auditPlugin } from "./plugins/audit.js";
 import { authPlugin } from "./plugins/auth.js";
 import { errorHandlerPlugin } from "./plugins/errors.js";
+import { jobsPlugin } from "./plugins/jobs.js";
 import { healthRoutes } from "./modules/health/routes.js";
+import { observabilityRoutes } from "./modules/observability/routes.js";
 import { identityRoutes } from "./modules/identity/routes.js";
 import { locationRoutes } from "./modules/locations/routes.js";
 import { catalogueRoutes } from "./modules/catalogue/routes.js";
@@ -21,6 +25,8 @@ import { operationsRoutes } from "./modules/operations/routes.js";
 import { auditRoutes } from "./modules/audit/routes.js";
 import { paymentRoutes } from "./modules/payments/routes.js";
 import { reportingRoutes } from "./modules/reporting/routes.js";
+import { jobsRoutes } from "./modules/jobs/routes.js";
+import { adminRoutes } from "./modules/admin/routes.js";
 
 /**
  * Compose the modular monolith. Each domain module registers its own routes;
@@ -29,8 +35,31 @@ import { reportingRoutes } from "./modules/reporting/routes.js";
  */
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
+    // Correlation IDs: honour an inbound x-request-id (gateway/client) or mint one
+    // so every log line, error envelope, audit row and webhook trace shares an id.
+    genReqId: (req) => {
+      const header = req.headers["x-request-id"];
+      if (typeof header === "string" && header.length > 0 && header.length <= 128) return header;
+      return randomUUID();
+    },
     logger: {
       level: env.LOG_LEVEL,
+      redact: {
+        paths: [
+          "req.headers.authorization",
+          "req.headers.cookie",
+          "req.headers['x-api-key']",
+          "res.headers['set-cookie']",
+          "*.password",
+          "*.otp",
+          "*.token",
+          "*.accessToken",
+          "*.refreshToken",
+          "*.secret",
+          "*.dataBase64",
+        ],
+        remove: true,
+      },
       ...(isProduction
         ? {}
         : {
@@ -41,6 +70,12 @@ export async function buildApp(): Promise<FastifyInstance> {
           }),
     },
     trustProxy: true,
+  });
+
+  // Surface the correlation id on every response so clients and support can quote
+  // it, and bind it into the request-scoped logger.
+  app.addHook("onRequest", async (request, reply) => {
+    reply.header("x-request-id", request.id);
   });
 
   // Preserve the raw JSON body so payment webhooks can be signature-verified.
@@ -64,11 +99,15 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(rateLimit, { global: false });
 
   await app.register(prismaPlugin);
+  await app.register(metricsPlugin);
   await app.register(auditPlugin);
   await app.register(authPlugin);
   await app.register(errorHandlerPlugin);
+  // Background-job runtime (queue + optional embedded worker).
+  await app.register(jobsPlugin);
 
   await app.register(healthRoutes);
+  await app.register(observabilityRoutes);
   await app.register(identityRoutes);
   await app.register(locationRoutes);
   await app.register(catalogueRoutes);
@@ -82,6 +121,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(auditRoutes);
   await app.register(paymentRoutes);
   await app.register(reportingRoutes);
+  await app.register(jobsRoutes);
+  await app.register(adminRoutes);
 
   app.get("/", async () => ({
     service: "abuja-machinery-api",

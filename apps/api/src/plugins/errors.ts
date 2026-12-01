@@ -26,11 +26,13 @@ export const errorHandlerPlugin = fp(async (app) => {
         requestId: request.id,
       },
     };
+    app.metrics.httpErrors.inc({ code: "NOT_FOUND" });
     reply.status(404).send(body);
   });
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error instanceof AppError) {
+      app.metrics.httpErrors.inc({ code: error.code });
       reply.status(error.httpStatus).send({
         error: {
           code: error.code,
@@ -43,6 +45,7 @@ export const errorHandlerPlugin = fp(async (app) => {
     }
 
     if (error instanceof ZodError) {
+      app.metrics.httpErrors.inc({ code: "VALIDATION_ERROR" });
       reply.status(422).send({
         error: {
           code: "VALIDATION_ERROR",
@@ -56,6 +59,7 @@ export const errorHandlerPlugin = fp(async (app) => {
 
     if (error instanceof Prisma.PrismaClientKnownRequestError) {
       if (error.code === "P2002") {
+        app.metrics.httpErrors.inc({ code: "CONFLICT" });
         reply.status(409).send({
           error: {
             code: "CONFLICT",
@@ -67,6 +71,7 @@ export const errorHandlerPlugin = fp(async (app) => {
         return;
       }
       if (error.code === "P2025") {
+        app.metrics.httpErrors.inc({ code: "NOT_FOUND" });
         reply.status(404).send({
           error: {
             code: "NOT_FOUND",
@@ -81,6 +86,7 @@ export const errorHandlerPlugin = fp(async (app) => {
     // Fastify's own errors (validation, rate limit) carry a statusCode.
     const status = typeof error.statusCode === "number" ? error.statusCode : 500;
     if (status < 500) {
+      app.metrics.httpErrors.inc({ code: status === 429 ? "RATE_LIMITED" : "BAD_REQUEST" });
       reply.status(status).send({
         error: {
           code: status === 429 ? "RATE_LIMITED" : "BAD_REQUEST",
@@ -91,6 +97,7 @@ export const errorHandlerPlugin = fp(async (app) => {
       return;
     }
 
+    app.metrics.httpErrors.inc({ code: "INTERNAL" });
     request.log.error({ err: error }, "unhandled error");
     reply.status(500).send({
       error: {

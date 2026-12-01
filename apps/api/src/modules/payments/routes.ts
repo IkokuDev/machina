@@ -5,9 +5,11 @@ import { jsonSafe } from "../../lib/json.js";
 import { parseOrThrow } from "../../lib/http.js";
 import { getPaymentProvider } from "../../integrations/payments/index.js";
 import { loadBooking } from "../bookings/service.js";
-import { createRefundSchema, createPaymentIntentSchema, releasePayoutSchema } from "./schemas.js";
+import { createRefundSchema, createPaymentIntentSchema, approveFinanceSchema, releasePayoutSchema } from "./schemas.js";
 import {
   applyPaymentSuccess,
+  approvePayout,
+  approveRefund,
   createPaymentIntentForBooking,
   createRefund,
   listLedger,
@@ -34,62 +36,78 @@ interface PaystackWebhookBody {
  */
 export async function paymentRoutes(app: FastifyInstance) {
   // --- Provider webhook (unauthenticated, signature-verified) ---------------
-  app.post("/webhooks/paystack", async (request, reply) => {
-    const provider = getPaymentProvider();
-    const signature = request.headers["x-paystack-signature"];
-    const rawBody = typeof request.rawBody === "string" ? request.rawBody : "";
+  // Generous per-IP cap: the provider may burst, and duplicate deliveries are
+  // already idempotent, but an unbounded public endpoint is a DoS surface.
+  app.post(
+    "/webhooks/paystack",
+    { config: { rateLimit: { max: 600, timeWindow: "1 minute" } } },
+    async (request, reply) => {
+      const provider = getPaymentProvider();
+      const signature = request.headers["x-paystack-signature"];
+      const rawBody = typeof request.rawBody === "string" ? request.rawBody : "";
+      const providerName = provider.name;
 
-    if (!provider.verifyWebhookSignature(rawBody, typeof signature === "string" ? signature : undefined)) {
-      throw badRequest("Invalid webhook signature");
-    }
-
-    const body = (request.body ?? {}) as PaystackWebhookBody;
-    const reference = body.data?.reference ?? body.data?.id?.toString();
-    if (!reference) throw badRequest("Webhook missing a payment reference");
-
-    const idempotencyKey = `${body.event ?? "unknown"}:${reference}`;
-
-    try {
-      await app.prisma.idempotencyKey.create({
-        data: { scope: "paystack.webhook", key: idempotencyKey },
-      });
-    } catch {
-      // Unique violation => already processed. Acknowledge without side effects.
-      return reply.send({ ok: true, duplicate: true });
-    }
-
-    await app.audit.record({
-      action: "payment.webhook_received",
-      entityType: "PaymentWebhook",
-      entityId: reference,
-      after: { event: body.event, status: body.data?.status, amount: body.data?.amount },
-      sourceChannel: "API",
-      requestId: request.id,
-    });
-
-    let applied: string | null = null;
-    if (body.event === "charge.success") {
-      const intent = await app.prisma.paymentIntent.findFirst({
-        where: { reference },
-        orderBy: { createdAt: "desc" },
-      });
-      if (intent) {
-        // Idempotent: a replayed webhook cannot double-post to the ledger.
-        await applyPaymentSuccess(app, intent.id, {
-          amountMinor: body.data?.amount ?? 0,
-          providerRef: body.data?.reference,
-        });
-        applied = intent.id;
+      if (!provider.verifyWebhookSignature(rawBody, typeof signature === "string" ? signature : undefined)) {
+        app.metrics.webhookEvents.inc({ provider: providerName, event: "unknown", result: "signature_rejected" });
+        throw badRequest("Invalid webhook signature");
       }
-    }
 
-    await app.prisma.idempotencyKey.update({
-      where: { scope_key: { scope: "paystack.webhook", key: idempotencyKey } },
-      data: { responseJson: { received: true, event: body.event ?? null, applied } },
-    });
+      const body = (request.body ?? {}) as PaystackWebhookBody;
+      const event = body.event ?? "unknown";
+      const reference = body.data?.reference ?? body.data?.id?.toString();
+      if (!reference) {
+        app.metrics.webhookEvents.inc({ provider: providerName, event, result: "no_reference" });
+        throw badRequest("Webhook missing a payment reference");
+      }
 
-    return reply.send({ ok: true });
-  });
+      const idempotencyKey = `${body.event ?? "unknown"}:${reference}`;
+
+      try {
+        await app.prisma.idempotencyKey.create({
+          data: { scope: "paystack.webhook", key: idempotencyKey },
+        });
+      } catch {
+        // Unique violation => already processed. Acknowledge without side effects.
+        app.metrics.webhookEvents.inc({ provider: providerName, event, result: "duplicate" });
+        return reply.send({ ok: true, duplicate: true });
+      }
+
+      await app.audit.record({
+        action: "payment.webhook_received",
+        entityType: "PaymentWebhook",
+        entityId: reference,
+        after: { event: body.event, status: body.data?.status, amount: body.data?.amount },
+        sourceChannel: "API",
+        requestId: request.id,
+      });
+
+      // Acknowledge fast and do the escrow work on the durable queue: the
+      // provider gets its 200 immediately, and a crash can never lose the
+      // payment because the job is retried until it applies (Workstream B).
+      let queued = false;
+      if (body.event === "charge.success") {
+        await app.jobs.enqueue({
+          type: "payment.webhook_apply",
+          payload: {
+            reference,
+            amountMinor: body.data?.amount ?? 0,
+            providerRef: body.data?.reference ?? null,
+          },
+          idempotencyKey: `payment.webhook_apply:${idempotencyKey}`,
+          maxAttempts: 8,
+        });
+        queued = true;
+      }
+      app.metrics.webhookEvents.inc({ provider: providerName, event, result: queued ? "queued" : "ignored" });
+
+      await app.prisma.idempotencyKey.update({
+        where: { scope_key: { scope: "paystack.webhook", key: idempotencyKey } },
+        data: { responseJson: { received: true, event: body.event ?? null, queued } },
+      });
+
+      return reply.send({ ok: true });
+    },
+  );
 
   // --- Payment intents ------------------------------------------------------
   app.post(
@@ -187,6 +205,18 @@ export async function paymentRoutes(app: FastifyInstance) {
     },
   );
 
+  // Second-approver sign-off for a payout above the approval threshold (Workstream F).
+  app.post(
+    "/v1/payouts/:id/approve",
+    { preHandler: app.requirePermission("payout:approve") },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      parseOrThrow(approveFinanceSchema, request.body ?? {});
+      const payout = await approvePayout(app, request.auth!, id);
+      return reply.send(jsonSafe(payout));
+    },
+  );
+
   // --- Refunds --------------------------------------------------------------
   app.post(
     "/v1/bookings/:id/refunds",
@@ -205,6 +235,18 @@ export async function paymentRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const refund = await processRefund(app, request.auth!, id);
+      return reply.send(jsonSafe(refund));
+    },
+  );
+
+  // Second-approver sign-off for a refund above the approval threshold (Workstream F).
+  app.post(
+    "/v1/refunds/:id/approve",
+    { preHandler: app.requirePermission("refund:approve") },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      parseOrThrow(approveFinanceSchema, request.body ?? {});
+      const refund = await approveRefund(app, request.auth!, id);
       return reply.send(jsonSafe(refund));
     },
   );

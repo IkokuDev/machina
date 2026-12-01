@@ -14,6 +14,9 @@ const prisma = new PrismaClient();
 const ADMIN_PHONE = process.env.SEED_ADMIN_PHONE ?? "+2348000000001";
 const CONTRACTOR_PHONE = process.env.SEED_CONTRACTOR_PHONE ?? "+2348000000002";
 const SUPPLIER_PHONE = process.env.SEED_SUPPLIER_PHONE ?? "+2348000000003";
+// A second platform finance user so dual-control approvals (Workstream F) can be
+// exercised: one user requests a payout release / refund, a different one approves.
+const FINANCE_PHONE = process.env.SEED_FINANCE_PHONE ?? "+2348000000012";
 
 async function seedLocations() {
   await prisma.currency.upsert({
@@ -384,6 +387,25 @@ async function seedOrganisationsAndUsers() {
   });
   await ensureRoleAssignment(adminUser.id, null, "SUPER_ADMIN");
 
+  // Second platform finance user (dual control, Workstream F): a distinct
+  // approver for payout releases / refunds at or above the approval threshold.
+  const financeUser = await prisma.user.upsert({
+    where: { phoneE164: FINANCE_PHONE },
+    update: { fullName: "Platform Finance Approver", defaultOrgId: platformOrg.id },
+    create: {
+      phoneE164: FINANCE_PHONE,
+      fullName: "Platform Finance Approver",
+      phoneVerifiedAt: new Date(),
+      defaultOrgId: platformOrg.id,
+    },
+  });
+  await prisma.orgMembership.upsert({
+    where: { organisationId_userId: { organisationId: platformOrg.id, userId: financeUser.id } },
+    update: { status: "ACTIVE" },
+    create: { organisationId: platformOrg.id, userId: financeUser.id, title: "Finance Approver" },
+  });
+  await ensureRoleAssignment(financeUser.id, null, "FINANCE_ADMIN");
+
   // Demo contractor + customer
   const contractorOrg = await prisma.organisation.upsert({
     where: { id: "org_contractor_demo" },
@@ -465,7 +487,7 @@ async function seedOrganisationsAndUsers() {
   return { adminUser, platformOrg, contractorOrg, supplierOrg, supplierProfile };
 }
 
-async function ensureRoleAssignment(userId: string, organisationId: string | null, role: "SUPER_ADMIN" | "COMPANY_ADMIN" | "CUSTOMER" | "MACHINE_OWNER") {
+async function ensureRoleAssignment(userId: string, organisationId: string | null, role: "SUPER_ADMIN" | "FINANCE_ADMIN" | "COMPANY_ADMIN" | "CUSTOMER" | "MACHINE_OWNER") {
   const existing = await prisma.roleAssignment.findFirst({
     where: { userId, organisationId, role },
   });

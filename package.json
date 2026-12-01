@@ -15,8 +15,11 @@
     "db:reset": "pnpm --filter @abuja/db reset",
     "generate": "pnpm --filter @abuja/db generate",
     "dev:api": "pnpm --filter @abuja/api dev",
+    "dev:worker": "pnpm --filter @abuja/api dev:worker",
     "dev:web": "pnpm --filter @abuja/web dev",
     "build": "pnpm -r build",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "verify": "pnpm generate && pnpm typecheck && pnpm --filter @abuja/api test && pnpm build"
   }
 }

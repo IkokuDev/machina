@@ -8,9 +8,20 @@ import {
   ApiError,
   clearTokens,
   getAccessToken,
+  type AdminExceptionRow,
+  type AdminOverview,
   type BookingSummary,
   type BookingView,
 } from "@/lib/api";
+
+/**
+ * Admin command centre — home (Workstream D).
+ *
+ * Exception-first: the top of the page is "what needs a human right now?" with
+ * a permission-scoped exception queue, followed by the booking workspace for
+ * acting on it. Every exception links straight to the booking or workstation
+ * that resolves it.
+ */
 
 function naira(minor: string | null | undefined): string {
   if (minor === null || minor === undefined) return "—";
@@ -19,12 +30,25 @@ function naira(minor: string | null | undefined): string {
   );
 }
 
+function age(minutes: number): string {
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 60 * 24) return `${Math.floor(minutes / 60)}h`;
+  return `${Math.floor(minutes / (60 * 24))}d`;
+}
+
+const SEVERITY_COLOR: Record<string, string> = {
+  critical: "#c0392b",
+  warning: "#b9770e",
+  info: "#2471a3",
+};
+
 type Ops = Awaited<ReturnType<typeof api.bookingOperations>>;
 type Payouts = Awaited<ReturnType<typeof api.bookingPayouts>>["items"];
 
 export default function OpsPage() {
   const router = useRouter();
-  const [dashboard, setDashboard] = useState<Awaited<ReturnType<typeof api.adminDashboard>> | null>(null);
+  const [overview, setOverview] = useState<AdminOverview | null>(null);
+  const [exceptions, setExceptions] = useState<AdminExceptionRow[]>([]);
   const [bookings, setBookings] = useState<BookingSummary[]>([]);
   const [selected, setSelected] = useState<BookingView | null>(null);
   const [ops, setOps] = useState<Ops | null>(null);
@@ -34,8 +58,9 @@ export default function OpsPage() {
   const [loading, setLoading] = useState(true);
 
   const refreshList = useCallback(async () => {
-    const [dash, list] = await Promise.all([api.adminDashboard(), api.bookings()]);
-    setDashboard(dash);
+    const [ov, ex, list] = await Promise.all([api.adminOverview(), api.adminExceptions({ limit: 25 }), api.bookings()]);
+    setOverview(ov);
+    setExceptions(ex.items);
     setBookings(list.items);
   }, []);
 
@@ -58,18 +83,25 @@ export default function OpsPage() {
     void (async () => {
       try {
         await refreshList();
+        // Deep link from an exception row: /ops?booking=<id>.
+        const target = new URLSearchParams(window.location.search).get("booking");
+        if (target) await loadBooking(target);
       } catch (e) {
-        if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        if (e instanceof ApiError && e.status === 401) {
           clearTokens();
           router.replace("/login");
           return;
         }
-        setError(e instanceof ApiError ? e.message : "Failed to load the ops board");
+        if (e instanceof ApiError && e.status === 403) {
+          setError("You do not have access to the command centre — platform staff only.");
+          return;
+        }
+        setError(e instanceof ApiError ? e.message : "Failed to load the command centre");
       } finally {
         setLoading(false);
       }
     })();
-  }, [router, refreshList]);
+  }, [router, refreshList, loadBooking]);
 
   async function run(fn: () => Promise<void>) {
     setError(null);
@@ -83,6 +115,14 @@ export default function OpsPage() {
     }
   }
 
+  function openException(row: AdminExceptionRow) {
+    if (row.bookingId) {
+      void run(() => loadBooking(row.bookingId!));
+    } else {
+      router.push(row.href);
+    }
+  }
+
   const nextPending = ops?.milestones.find((m) => m.status === "PENDING") ?? null;
 
   if (loading) {
@@ -92,24 +132,65 @@ export default function OpsPage() {
   return (
     <main className="shell">
       <div className="brand">
-        <h1>Operations board</h1>
-        <span>fulfilment · finance · risk</span>
+        <h1>Command centre</h1>
+        <span>exceptions · fulfilment · finance · compliance</span>
       </div>
-      <p className="muted"><Link href="/dashboard">← Back to dashboard</Link></p>
+      <p className="muted">
+        <Link href="/dashboard">← Dashboard</Link>
+        {" · "}
+        <Link href="/ops/finance">Finance</Link>
+        {" · "}
+        <Link href="/ops/compliance">Compliance</Link>
+        {" · "}
+        <Link href="/ops/config">Configuration</Link>
+        {" · "}
+        <Link href="/ops/jobs">Background jobs</Link>
+        {" · "}
+        <Link href="/ops/observability">Observability</Link>
+      </p>
 
       {error ? <div className="card"><div className="error">{error}</div></div> : null}
 
-      {dashboard ? (
-        <div className="card">
-          <h2>Dashboard</h2>
-          <div className="row"><span className="k">Bookings</span><span>{dashboard.fulfilment.totalBookings}</span></div>
-          <div className="row"><span className="k">Completion rate</span><span>{dashboard.fulfilment.completionRatePct}%</span></div>
-          <div className="row"><span className="k">GMV</span><span>{naira(dashboard.finance.gmvMinor)}</span></div>
-          <div className="row"><span className="k">Platform take</span><span>{naira(dashboard.finance.platformTakeMinor)} ({dashboard.finance.netTakeRatePct}%)</span></div>
-          <div className="row"><span className="k">Escrow held</span><span>{naira(dashboard.finance.escrow.heldMinor)}</span></div>
-          <div className="row"><span className="k">PDI pending</span><span>{dashboard.operations.pdiPending}</span></div>
-        </div>
-      ) : null}
+      <div className="card">
+        <h2>Needs attention{overview ? ` (${overview.total})` : ""}</h2>
+        {overview ? (
+          <div className="row">
+            <span className="pill" style={{ color: SEVERITY_COLOR.critical }}>
+              critical: {overview.bySeverity.critical ?? 0}
+            </span>
+            <span className="pill" style={{ color: SEVERITY_COLOR.warning }}>
+              warning: {overview.bySeverity.warning ?? 0}
+            </span>
+            <span className="pill" style={{ color: SEVERITY_COLOR.info }}>
+              info: {overview.bySeverity.info ?? 0}
+            </span>
+          </div>
+        ) : null}
+
+        <h2 style={{ marginTop: 16 }}>Exception queue</h2>
+        {exceptions.length === 0 ? <p className="muted">Nothing is waiting — the board is clear.</p> : null}
+        {exceptions.map((row) => (
+          <div className="row" key={`${row.kind}:${row.entityId}`}>
+            <span className="k">
+              <span style={{ color: SEVERITY_COLOR[row.severity], fontWeight: 600 }}>{row.severity}</span>
+              {" · "}
+              {row.title}
+              {row.detail ? <span className="muted"> — {row.detail}</span> : null}
+            </span>
+            <span>
+              <span className="muted">{age(row.ageMinutes)} · </span>
+              <button
+                className="ghost"
+                style={{ width: "auto", margin: 0, padding: "4px 8px" }}
+                disabled={busy}
+                onClick={() => openException(row)}
+              >
+                Open
+              </button>
+            </span>
+          </div>
+        ))}
+      </div>
 
       <div className="card">
         <h2>Bookings</h2>

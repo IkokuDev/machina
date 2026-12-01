@@ -24,7 +24,7 @@ const lowbedQuery = z.object({
 });
 
 export async function directoryRoutes(app: FastifyInstance) {
-  app.get("/v1/directory/operators", async (request, reply) => {
+  app.get("/v1/directory/operators", { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } }, async (request, reply) => {
     const query = parseOrThrow(operatorQuery, request.query);
 
     let cityId: string | undefined;
@@ -70,7 +70,7 @@ export async function directoryRoutes(app: FastifyInstance) {
     );
   });
 
-  app.get("/v1/directory/lowbeds", async (request, reply) => {
+  app.get("/v1/directory/lowbeds", { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } }, async (request, reply) => {
     const query = parseOrThrow(lowbedQuery, request.query);
 
     let cityId: string | undefined;

@@ -90,7 +90,7 @@ export default function DashboardPage() {
             Partner workspace
           </Link>
           <Link href="/ops" className="ghost" style={{ textAlign: "center", padding: "11px 14px", border: "1px solid var(--border)", borderRadius: 10, flex: 1, minWidth: 150 }}>
-            Operations board
+            Command centre
           </Link>
         </div>
       </div>

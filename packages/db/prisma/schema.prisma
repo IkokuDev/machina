@@ -872,11 +872,36 @@ model Asset {
   uploadedById String?
   createdAt    DateTime  @default(now())
 
+  /// Workstream C — object storage.
+  /// Which backend holds the bytes (`local` | `s3`); a bucket migration can be
+  /// detected by rows whose provider no longer matches the configured driver.
+  provider      String          @default("local")
+  /// Scanning outcome for uploaded media/documents (malware + file-type).
+  scanStatus    AssetScanStatus @default(PENDING)
+  scanDetail    String?
+  /// Retention: a soft-deleted (or superseded) asset is purged after this time.
+  retentionUntil DateTime?
+  /// Set when the object is removed from the active set (superseded / purged).
+  deletedAt     DateTime?
+
   machinePhotos        MachinePhoto[]
   complianceDocuments  ComplianceDocument[]
   operatorCredentials  OperatorCredential[]
 
+  @@index([scanStatus])
+  @@index([deletedAt])
   @@map("asset")
+}
+
+/// Scan verdict for an uploaded object. `SKIPPED` is used when no scanner is
+/// configured in a non-production profile; `INFECTED`/`FAILED` block the asset
+/// from being served to anyone but platform staff.
+enum AssetScanStatus {
+  PENDING
+  CLEAN
+  INFECTED
+  FAILED
+  SKIPPED
 }
 
 // ===========================================================================
@@ -1286,6 +1311,8 @@ model Payout {
   currencyCode      String
   status            PayoutStatus     @default(PENDING)
   reference         String?
+  /// Who asked for the release (dual control, Workstream F).
+  requestedById     String?
   approvedById      String?
   approvedAt        DateTime?
   paidAt            DateTime?
@@ -1310,6 +1337,8 @@ model Refund {
   status          RefundStatus @default(PENDING)
   reason          String?
   providerRef     String?
+  /// Who raised the refund (dual control, Workstream F).
+  requestedById   String?
   approvedById    String?
   approvedAt      DateTime?
   processedAt     DateTime?
@@ -1688,4 +1717,51 @@ enum InvoiceStatus {
   ISSUED
   PAID
   VOID
+}
+
+// ===========================================================================
+// Durable background jobs (Workstream B)
+// ===========================================================================
+
+/// Lifecycle of a queued unit of background work. `PENDING` covers both a
+/// never-run job and one that failed and has been scheduled for a retry
+/// (`runAt` in the future). `DEAD_LETTER` is terminal: retries are exhausted
+/// and a human must intervene.
+enum JobStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  DEAD_LETTER
+  CANCELLED
+}
+
+/// A durable, at-least-once unit of background work. The row — not the process
+/// memory — is the source of truth, so a crashed worker never loses work.
+/// Handlers must therefore be idempotent; `idempotencyKey` additionally
+/// deduplicates enqueues at the (nullable, unique) database level.
+model BackgroundJob {
+  id             String    @id @default(cuid())
+  queue          String    @default("default")
+  type           String // handler key, e.g. "sweep.hold_expiry"
+  payloadJson    Json?
+  status         JobStatus @default(PENDING)
+  priority       Int       @default(0) // higher runs first
+  runAt          DateTime  @default(now()) // earliest eligible time (retry backoff)
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(5)
+  idempotencyKey String?   @unique
+  lockedAt       DateTime?
+  lockedBy       String?
+  lastError      String?
+  resultJson     Json?
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([status, runAt])
+  @@index([queue, status, runAt])
+  @@index([type, status])
+  @@map("background_job")
 }

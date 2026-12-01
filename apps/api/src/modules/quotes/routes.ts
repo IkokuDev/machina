@@ -61,7 +61,7 @@ export async function quoteRoutes(app: FastifyInstance) {
     };
   }
 
-  app.post("/v1/quotes", { preHandler: app.requirePermission("quote:create") }, async (request, reply) => {
+  app.post("/v1/quotes", { preHandler: app.requirePermission("quote:create"), config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (request, reply) => {
     const auth = request.auth!;
     const input = parseOrThrow(createQuoteSchema, request.body);
 
@@ -178,7 +178,7 @@ export async function quoteRoutes(app: FastifyInstance) {
     },
   );
 
-  app.post("/v1/quotes/:id/hold", { preHandler: app.requirePermission("hold:create") }, async (request, reply) => {
+  app.post("/v1/quotes/:id/hold", { preHandler: app.requirePermission("hold:create"), config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const input = parseOrThrow(createHoldSchema, request.body);
     const quote = await loadQuote(app, request.auth!, id);
