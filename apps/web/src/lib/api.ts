@@ -9,6 +9,16 @@ export interface AuthTokens {
   expiresIn: string;
 }
 
+/** Registration intent — routes a new account to the right onboarding path. */
+export type SignupIntent = "CUSTOMER" | "SUPPLIER" | "OPERATOR";
+
+export interface SignupProfile {
+  fullName?: string;
+  email?: string;
+  intent?: SignupIntent;
+  companyName?: string;
+}
+
 export interface CurrentUser {
   id: string;
   phoneE164: string;
@@ -68,7 +78,7 @@ export interface QuoteView {
     customerTotalMinor: string;
     depositMinor: string;
   } | null;
-  issues: { code: string; message: string }[];
+  issues: string[];
   hold: { id: string; status: string; expiresAt: string } | null;
   policyVersion: string | null;
 }
@@ -159,16 +169,36 @@ export interface MachineListingView {
   preferredLowbedVehicle: { id: string; plateNumber: string; payloadTons: string } | null;
 }
 
+export interface OperatorExperienceView {
+  id: string;
+  projectType: string;
+  role: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  machineClasses: string[];
+  description: string | null;
+  verified: boolean;
+}
+
 export interface OperatorProfileView {
   id: string;
   fullName: string;
   phoneE164: string;
   status: string;
   primaryCityId: string | null;
+  headline: string | null;
+  summary: string | null;
+  photoAssetId: string | null;
+  languages: string[];
+  yearsExperience: number | null;
+  availabilityStatus: string;
+  isPublic: boolean;
+  verifiedAt: string | null;
   credentials: { id: string; credentialType: string; number: string | null; assetId: string | null; status: string }[];
   rates: { dailyRateMinor: string; currencyCode: string }[];
   competencies: { class: { code: string; name: string } }[];
   serviceAreas: { serviceArea: { code: string; name: string } }[];
+  experiences: OperatorExperienceView[];
 }
 
 export interface LowbedView {
@@ -187,15 +217,46 @@ export interface OnboardingOverview {
   kyc: { suppliers: { supplierProfileId: string; kyc: KycResult }[]; operators: { operatorProfileId: string; kyc: KycResult }[] };
 }
 
+/** Customer-safe operator selection card (§5.3). */
 export interface DirectoryOperator {
   id: string;
   fullName: string;
+  headline: string | null;
   status: string;
+  verified: boolean;
+  availabilityStatus: string;
+  yearsExperience: number | null;
+  photoUrl: string | null;
   supplier: string | null;
   dailyRateMinor: string | null;
   currencyCode: string;
   competencies: { code: string; name: string }[];
   serviceAreas: { code: string; name: string }[];
+  rating: number | null;
+  ratingLabel: string | null;
+  reviewCount: number;
+  completedJobs: number;
+}
+
+/** Customer-safe full operator profile (§5.2) — never phone, ID docs or admin notes. */
+export interface DirectoryOperatorProfile extends DirectoryOperator {
+  summary: string | null;
+  languages: string[];
+  responseMinutes: number | null;
+  lastActiveAt: string | null;
+  verifiedAt: string | null;
+  reliability: { completedJobs: number; reviewCount: number; rating: number | null; ratingLabel: string | null };
+  experiences: {
+    projectType: string;
+    role: string;
+    startedAt: string | null;
+    endedAt: string | null;
+    machineClasses: string[];
+    description: string | null;
+    verified: boolean;
+  }[];
+  credentials: { credentialType: string; verified: boolean; expiresAt: string | null; expired: boolean }[];
+  reviews: { rating: number; comment: string | null; createdAt: string }[];
 }
 
 export interface DirectoryLowbed {
@@ -603,13 +664,33 @@ export const api = {
       body: { phone },
     }),
 
-  verifyOtp: (phone: string, code: string, fullName?: string) =>
-    request<{ user: CurrentUser; tokens: AuthTokens }>("/auth/verify-otp", {
+  verifyOtp: (phone: string, code: string, profile: SignupProfile = {}) =>
+    request<{ user: CurrentUser; tokens: AuthTokens; created?: boolean }>("/auth/verify-otp", {
       method: "POST",
-      body: { phone, code, ...(fullName ? { fullName } : {}) },
+      body: {
+        phone,
+        code,
+        ...(profile.fullName ? { fullName: profile.fullName } : {}),
+        ...(profile.email ? { email: profile.email } : {}),
+        ...(profile.intent ? { intent: profile.intent } : {}),
+        ...(profile.companyName ? { companyName: profile.companyName } : {}),
+      },
     }),
 
   me: () => request<CurrentUser>("/me", { auth: true }),
+
+  /**
+   * Client funnel event (UX correction §8). Fire-and-forget: it is attributed to
+   * the signed-in user when there is a session, but never blocks the UI or
+   * surfaces an error — a lost analytics ping must not disrupt the order.
+   */
+  track: (event: string, properties?: Record<string, unknown>, cityId?: string | null) => {
+    void request<{ ok: boolean }>("/v1/analytics/events", {
+      method: "POST",
+      auth: true,
+      body: { event, properties, cityId: cityId ?? undefined },
+    }).catch(() => undefined);
+  },
 
   cities: () =>
     request<{ items: { id: string; code: string; name: string; currencyCode: string; timeZoneCode: string }[] }>(
@@ -672,7 +753,7 @@ export const api = {
     request<QuoteView>(`/v1/quotes/${id}`, { method: "PATCH", auth: true, body: patch }),
 
   quoteAvailability: (id: string) =>
-    request<{ available: boolean; issues: { code: string; message: string }[]; conflicts: unknown[] }>(
+    request<{ available: boolean; issues: string[]; conflicts: unknown[] }>(
       `/v1/quotes/${id}/availability`,
       { auth: true },
     ),
@@ -795,6 +876,16 @@ export const api = {
       body: { decision, reason },
     }),
 
+  verifyOperator: (
+    operatorId: string,
+    input: { decision: "VERIFIED" | "REJECTED" | "SUSPENDED"; reason?: string; adminNotes?: string },
+  ) =>
+    request<{ id: string; status: string }>(`/v1/supply/operators/${operatorId}/verify`, {
+      method: "POST",
+      auth: true,
+      body: input,
+    }),
+
   reviewDocument: (documentId: string, status: "APPROVED" | "REJECTED" | "EXPIRED", rejectionReason?: string) =>
     request<{ id: string; status: string }>(`/v1/supply/documents/${documentId}`, {
       method: "PATCH",
@@ -880,15 +971,55 @@ export const api = {
     fullName: string;
     phone?: string;
     supplierProfileId?: string | null;
+    primaryCityId?: string | null;
     dailyRateMinor?: string;
     classCodes?: string[];
     serviceAreaCodes?: string[];
+    headline?: string | null;
+    summary?: string | null;
+    photoAssetId?: string | null;
+    languages?: string[];
+    yearsExperience?: number | null;
+    availabilityStatus?: string;
   }) => request<OperatorProfileView>("/v1/onboarding/operators", { method: "POST", auth: true, body: input }),
 
   updateOperatorProfile: (
     id: string,
-    patch: { fullName?: string; dailyRateMinor?: string; classCodes?: string[]; serviceAreaCodes?: string[] },
+    patch: {
+      fullName?: string;
+      primaryCityId?: string | null;
+      dailyRateMinor?: string;
+      classCodes?: string[];
+      serviceAreaCodes?: string[];
+      headline?: string | null;
+      summary?: string | null;
+      photoAssetId?: string | null;
+      languages?: string[];
+      yearsExperience?: number | null;
+      availabilityStatus?: string;
+    },
   ) => request<OperatorProfileView>(`/v1/onboarding/operators/${id}`, { method: "PATCH", auth: true, body: patch }),
+
+  addOperatorExperience: (
+    id: string,
+    input: {
+      projectType: string;
+      role: string;
+      startedAt?: string | null;
+      endedAt?: string | null;
+      machineClasses?: string[];
+      description?: string | null;
+    },
+  ) => request<OperatorExperienceView>(`/v1/onboarding/operators/${id}/experience`, { method: "POST", auth: true, body: input }),
+
+  deleteOperatorExperience: (id: string, experienceId: string) =>
+    request<{ ok: boolean }>(`/v1/onboarding/operators/${id}/experience/${experienceId}`, { method: "DELETE", auth: true }),
+
+  publishOperatorProfile: (id: string) =>
+    request<OperatorProfileView>(`/v1/onboarding/operators/${id}/publish`, { method: "POST", auth: true }),
+
+  unpublishOperatorProfile: (id: string) =>
+    request<OperatorProfileView>(`/v1/onboarding/operators/${id}/unpublish`, { method: "POST", auth: true }),
 
   addOperatorCredential: (
     id: string,
@@ -954,6 +1085,8 @@ export const api = {
     ).toString();
     return request<{ items: DirectoryOperator[] }>(`/v1/directory/operators${qs ? `?${qs}` : ""}`);
   },
+
+  directoryOperator: (id: string) => request<DirectoryOperatorProfile>(`/v1/directory/operators/${id}`),
 
   directoryLowbeds: (params: { cityCode?: string; minPayloadTons?: number } = {}) => {
     const qs = new URLSearchParams(

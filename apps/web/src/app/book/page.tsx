@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -14,8 +14,36 @@ import {
   type Machine,
   type QuoteView,
 } from "@/lib/api";
+import { OperatorCard } from "@/components/OperatorCard";
 
 type OperatorSource = "PLATFORM" | "OWNER_MANDATED" | "CUSTOMER_PROVIDED";
+
+const DRAFT_KEY = "abuja.orderDraft";
+
+/** Customer-facing step names. The internal five-step workflow is unchanged. */
+const STEPS = [
+  { n: 1, title: "Choose your machine", short: "Machine" },
+  { n: 2, title: "Choose your operator", short: "Operator" },
+  { n: 3, title: "Add inspection", short: "Inspection" },
+  { n: 4, title: "Arrange delivery", short: "Delivery" },
+  { n: 5, title: "Review your final price", short: "Final price" },
+] as const;
+
+interface Draft {
+  machineId: string;
+  startDate: string;
+  endDate: string;
+  operatorSource: OperatorSource;
+  platformOperatorId: string;
+  customerOperator: { fullName: string; phone: string; licenceNumber: string };
+  siteQuery: string;
+  site: { latitude: number; longitude: number; label: string; serviceArea: string | null } | null;
+  manualDistanceKm: string;
+  includeLowbed: boolean;
+  lowbedVehicleId: string;
+  includePdi: boolean;
+  step: number;
+}
 
 function naira(minor: string | null | undefined): string {
   if (minor === null || minor === undefined) return "—";
@@ -34,6 +62,15 @@ function addDays(date: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+function dayCount(start: string, end: string): number {
+  const ms = new Date(`${end}T08:00:00.000Z`).getTime() - new Date(`${start}T08:00:00.000Z`).getTime();
+  return Math.max(1, Math.round(ms / 86400000));
+}
+
+function formatDate(date: string): string {
+  return new Date(`${date}T08:00:00.000Z`).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" });
+}
+
 /** Which operator sources a machine permits, mirroring the quote policy. */
 function allowedSources(machine: Machine | undefined): OperatorSource[] {
   if (!machine) return [];
@@ -46,10 +83,21 @@ function allowedSources(machine: Machine | undefined): OperatorSource[] {
 }
 
 const SOURCE_LABEL: Record<OperatorSource, string> = {
-  OWNER_MANDATED: "Owner's operator (included)",
-  PLATFORM: "Platform operator from the directory",
-  CUSTOMER_PROVIDED: "I provide my own operator",
+  OWNER_MANDATED: "Owner's operator (included with the machine)",
+  PLATFORM: "Choose an operator from the platform",
+  CUSTOMER_PROVIDED: "I'll bring my own operator",
 };
+
+const DEFAULT_START = addDays(new Date().toISOString().slice(0, 10), 3);
+
+function loadDraft(): Partial<Draft> | null {
+  try {
+    const raw = typeof window !== "undefined" ? window.localStorage.getItem(DRAFT_KEY) : null;
+    return raw ? (JSON.parse(raw) as Partial<Draft>) : null;
+  } catch {
+    return null;
+  }
+}
 
 export default function BookPage() {
   const router = useRouter();
@@ -58,21 +106,18 @@ export default function BookPage() {
   const [operators, setOperators] = useState<DirectoryOperator[]>([]);
   const [lowbeds, setLowbeds] = useState<DirectoryLowbed[]>([]);
 
+  const [step, setStep] = useState(1);
   const [machineId, setMachineId] = useState("");
-  const [startDate, setStartDate] = useState(addDays(new Date().toISOString().slice(0, 10), 3));
-  const [endDate, setEndDate] = useState(addDays(new Date().toISOString().slice(0, 10), 5));
+  const [startDate, setStartDate] = useState(DEFAULT_START);
+  const [endDate, setEndDate] = useState(addDays(DEFAULT_START, 2));
 
   const [operatorSource, setOperatorSource] = useState<OperatorSource>("OWNER_MANDATED");
   const [platformOperatorId, setPlatformOperatorId] = useState("");
+  const [compareIds, setCompareIds] = useState<string[]>([]);
   const [customerOperator, setCustomerOperator] = useState({ fullName: "", phone: "", licenceNumber: "" });
 
   const [siteQuery, setSiteQuery] = useState("");
-  const [site, setSite] = useState<{
-    latitude: number;
-    longitude: number;
-    label: string;
-    serviceArea: string | null;
-  } | null>(null);
+  const [site, setSite] = useState<Draft["site"]>(null);
   const [manualDistanceKm, setManualDistanceKm] = useState("");
 
   const [includeLowbed, setIncludeLowbed] = useState(false);
@@ -80,22 +125,84 @@ export default function BookPage() {
   const [includePdi, setIncludePdi] = useState(false);
 
   const [quote, setQuote] = useState<QuoteView | null>(null);
+  const [quoteStale, setQuoteStale] = useState(false);
   const [booking, setBooking] = useState<BookingView | null>(null);
   const [intentId, setIntentId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [draftResumed, setDraftResumed] = useState(false);
+  const [savedAt, setSavedAt] = useState<number | null>(null);
+
+  const hydrated = useRef(false);
 
   const selected = machines.find((m) => m.id === machineId);
   const sources = useMemo(() => allowedSources(selected), [selected]);
   const defaultCityCode = cities[0]?.code;
+  const days = dayCount(startDate, endDate);
 
+  const ownerOperator = selected?.ownerOperator ?? null;
+  const effectiveOperatorId =
+    operatorSource === "OWNER_MANDATED"
+      ? ownerOperator?.id ?? null
+      : operatorSource === "PLATFORM"
+        ? platformOperatorId || operators[0]?.id || null
+        : null;
+  const selectedOperator = operators.find((o) => o.id === effectiveOperatorId) ?? null;
+  const selectedLowbed = lowbeds.find((l) => l.id === lowbedVehicleId) ?? null;
+  const compareOperators = useMemo(
+    () => compareIds.map((id) => operators.find((o) => o.id === id)).filter((o): o is DirectoryOperator => !!o),
+    [compareIds, operators],
+  );
+
+  function toggleCompare(id: string) {
+    const next = compareIds.includes(id)
+      ? compareIds.filter((x) => x !== id)
+      : compareIds.length >= 3
+        ? [...compareIds.slice(1), id]
+        : [...compareIds, id];
+    setCompareIds(next);
+    if (next.length >= 2) api.track("operator_comparison_used", { count: next.length });
+  }
+
+  function selectOperator(id: string) {
+    setPlatformOperatorId(id);
+    invalidateQuote();
+    api.track("operator_selected", { operatorProfileId: id });
+  }
+
+  function selectMachine(id: string) {
+    setMachineId(id);
+    invalidateQuote();
+    api.track("machine_selected", { machineId: id });
+  }
+
+  // Load any saved draft, then the reference data. Unauthenticated visitors are
+  // sent to sign-up and returned to this same draft (the brief's "preserve the
+  // order across authentication" requirement).
   useEffect(() => {
     if (!getAccessToken()) {
-      router.replace("/login");
+      router.replace("/signup?next=%2Fbook");
       return;
     }
     void (async () => {
+      const draft = loadDraft();
+      if (draft) {
+        if (draft.machineId) setMachineId(draft.machineId);
+        if (draft.startDate) setStartDate(draft.startDate);
+        if (draft.endDate) setEndDate(draft.endDate);
+        if (draft.operatorSource) setOperatorSource(draft.operatorSource);
+        if (draft.platformOperatorId) setPlatformOperatorId(draft.platformOperatorId);
+        if (draft.customerOperator) setCustomerOperator(draft.customerOperator);
+        if (draft.siteQuery) setSiteQuery(draft.siteQuery);
+        if (draft.site) setSite(draft.site);
+        if (draft.manualDistanceKm) setManualDistanceKm(draft.manualDistanceKm);
+        if (draft.includeLowbed) setIncludeLowbed(draft.includeLowbed);
+        if (draft.lowbedVehicleId) setLowbedVehicleId(draft.lowbedVehicleId);
+        if (draft.includePdi) setIncludePdi(draft.includePdi);
+        if (draft.step && draft.step >= 1 && draft.step <= 5) setStep(draft.step);
+        setDraftResumed(true);
+      }
       try {
         const [machinesRes, citiesRes, opsRes, lbsRes] = await Promise.all([
           api.machines(),
@@ -107,17 +214,23 @@ export default function BookPage() {
         setCities(citiesRes.items);
         setOperators(opsRes.items);
         setLowbeds(lbsRes.items);
-        if (machinesRes.items.length > 0) setMachineId(machinesRes.items[0].id);
-        if (opsRes.items[0]) setPlatformOperatorId(opsRes.items[0].id);
-        if (lbsRes.items[0]) setLowbedVehicleId(lbsRes.items[0].id);
+        if (!draft?.machineId && machinesRes.items[0]) setMachineId(machinesRes.items[0].id);
+        if (!draft?.platformOperatorId && opsRes.items[0]) setPlatformOperatorId(opsRes.items[0].id);
+        if (!draft?.lowbedVehicleId && lbsRes.items[0]) setLowbedVehicleId(lbsRes.items[0].id);
+
+        // Funnel (§8): entering the builder, and — when we restored a saved
+        // order — proof the draft survived the trip through authentication.
+        api.track("order_builder_started", { resumed: !!draft });
+        if (draft) api.track("draft_resumed_after_auth");
       } catch (e) {
         if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
           clearTokens();
-          router.replace("/login");
+          router.replace("/login?next=%2Fbook");
           return;
         }
-        setError(e instanceof ApiError ? e.message : "Failed to load the configurator");
+        setError(e instanceof ApiError ? e.message : "Failed to load the order builder");
       } finally {
+        hydrated.current = true;
         setLoading(false);
       }
     })();
@@ -129,13 +242,52 @@ export default function BookPage() {
     if (!sources.includes(operatorSource)) setOperatorSource(sources[0]);
   }, [sources, operatorSource]);
 
-  const ownerOperator = selected?.ownerOperator ?? null;
-  const effectiveOperatorId =
-    operatorSource === "OWNER_MANDATED"
-      ? ownerOperator?.id ?? null
-      : operatorSource === "PLATFORM"
-        ? platformOperatorId || operators[0]?.id || null
-        : null;
+  // Persist the draft on every change so progress survives navigation, a lost
+  // connection or a trip through authentication.
+  useEffect(() => {
+    if (!hydrated.current) return;
+    const draft: Draft = {
+      machineId,
+      startDate,
+      endDate,
+      operatorSource,
+      platformOperatorId,
+      customerOperator,
+      siteQuery,
+      site,
+      manualDistanceKm,
+      includeLowbed,
+      lowbedVehicleId,
+      includePdi,
+      step,
+    };
+    try {
+      window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+      setSavedAt(Date.now());
+    } catch {
+      /* storage unavailable — the order still works in-memory */
+    }
+  }, [
+    machineId,
+    startDate,
+    endDate,
+    operatorSource,
+    platformOperatorId,
+    customerOperator,
+    siteQuery,
+    site,
+    manualDistanceKm,
+    includeLowbed,
+    lowbedVehicleId,
+    includePdi,
+    step,
+  ]);
+
+  function invalidateQuote() {
+    if (quote) setQuoteStale(true);
+    setBooking(null);
+    setIntentId(null);
+  }
 
   async function run<T>(fn: () => Promise<T>): Promise<T | undefined> {
     setError(null);
@@ -143,6 +295,11 @@ export default function BookPage() {
     try {
       return await fn();
     } catch (e) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        clearTokens();
+        router.replace("/login?next=%2Fbook");
+        return undefined;
+      }
       setError(e instanceof ApiError ? `${e.message}${e.code ? ` (${e.code})` : ""}` : "Something went wrong");
       return undefined;
     } finally {
@@ -150,15 +307,62 @@ export default function BookPage() {
     }
   }
 
-  function validate(): string | null {
-    if (!selected) return "Choose a machine to get started";
-    if (operatorSource === "PLATFORM" && !effectiveOperatorId) return "Pick a platform operator";
-    if (operatorSource === "CUSTOMER_PROVIDED") {
-      if (customerOperator.fullName.trim().length < 2) return "Enter your operator's full name";
-      if (customerOperator.phone.trim().length < 7) return "Enter your operator's phone number";
+  /** Blocking problems for the step the customer is trying to leave. */
+  function stepProblem(current: number): string | null {
+    if (current === 1) {
+      if (!selected) return "Choose a machine to get started";
+      if (days < 1) return "Pick a valid rental window";
+      if (selected.minRentalDays && days < selected.minRentalDays)
+        return `This machine has a minimum rental of ${selected.minRentalDays} days`;
     }
-    if (includeLowbed && !lowbedVehicleId) return "Pick a flatbed truck for mobilisation";
+    if (current === 2) {
+      if (operatorSource === "PLATFORM" && !effectiveOperatorId) return "Pick a platform operator";
+      if (operatorSource === "OWNER_MANDATED" && !ownerOperator) return "This machine has no bundled operator — choose another option";
+      if (operatorSource === "CUSTOMER_PROVIDED") {
+        if (customerOperator.fullName.trim().length < 2) return "Enter your operator's full name";
+        if (customerOperator.phone.trim().length < 7) return "Enter your operator's phone number";
+      }
+    }
+    if (current === 4) {
+      if (includeLowbed && !lowbedVehicleId) return "Pick a flatbed truck for mobilisation";
+    }
     return null;
+  }
+
+  function goNext() {
+    const problem = stepProblem(step);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setError(null);
+    if (step < 5) {
+      const next = step + 1;
+      api.track("builder_step_completed", { step });
+      if (next === 5) void computeQuote(next);
+      else setStep(next);
+    }
+  }
+
+  function goBack() {
+    setError(null);
+    if (step > 1) setStep(step - 1);
+  }
+
+  function jumpTo(target: number) {
+    if (target > step) {
+      // Only allow moving forward through valid steps.
+      for (let s = step; s < target; s += 1) {
+        const problem = stepProblem(s);
+        if (problem) {
+          setError(problem);
+          return;
+        }
+      }
+    }
+    setError(null);
+    if (target === 5) void computeQuote(5);
+    else setStep(target);
   }
 
   async function locateSite() {
@@ -171,24 +375,21 @@ export default function BookPage() {
       const res = await api.geocode(query, defaultCityCode);
       if (!res.match) {
         setSite(null);
-        setError("Could not locate that address — check the spelling or enter a manual distance below.");
+        setError("Could not locate that address — check the spelling or enter a manual distance at the delivery step.");
         return;
       }
-      setSite({
+      const pinned = {
         latitude: res.match.latitude,
         longitude: res.match.longitude,
         label: res.match.name,
         serviceArea: res.serviceArea?.area.name ?? null,
-      });
+      };
+      setSite(pinned);
+      invalidateQuote();
     });
   }
 
-  async function getQuote() {
-    const problem = validate();
-    if (problem) {
-      setError(problem);
-      return;
-    }
+  async function computeQuote(targetStep: number) {
     await run(async () => {
       const created = await api.createQuote(defaultCityCode);
       const updated = await api.updateQuote(created.id, {
@@ -203,16 +404,19 @@ export default function BookPage() {
         includeLowbed,
         lowbedVehicleId: includeLowbed ? lowbedVehicleId || null : null,
         includePdi,
-        // Site pinning (Workstream E): coordinates drive the mobilisation distance
-        // + distance zone; a manual distance overrides the provider estimate.
+        // Site pinning drives the mobilisation distance + distance zone; a manual
+        // distance overrides the provider estimate.
         siteAddress: siteQuery.trim() || (site?.label ?? null),
         siteLatitude: site?.latitude ?? null,
         siteLongitude: site?.longitude ?? null,
         manualDistanceKm: manualDistanceKm.trim() ? Number(manualDistanceKm) : null,
       });
       setQuote(updated);
+      setQuoteStale(false);
       setBooking(null);
       setIntentId(null);
+      setStep(targetStep);
+      if (targetStep === 5) api.track("final_price_viewed", { totalMinor: updated.pricing?.customerTotalMinor ?? null });
     });
   }
 
@@ -221,14 +425,14 @@ export default function BookPage() {
     await run(async () => {
       await api.createHold(quote.id);
       setQuote(await api.getQuote(quote.id));
+      api.track("quote_requested", { quoteId: quote.id });
     });
   }
 
   async function confirmBooking() {
     if (!quote) return;
     await run(async () => {
-      const created = await api.createBooking(quote.id);
-      setBooking(created);
+      setBooking(await api.createBooking(quote.id));
     });
   }
 
@@ -249,290 +453,531 @@ export default function BookPage() {
     });
   }
 
+  const operatorSummary = (() => {
+    if (operatorSource === "OWNER_MANDATED")
+      return ownerOperator ? `${ownerOperator.fullName} · included` : "Not chosen";
+    if (operatorSource === "PLATFORM")
+      return selectedOperator
+        ? `${selectedOperator.fullName}${selectedOperator.dailyRateMinor ? ` · ${naira(selectedOperator.dailyRateMinor)}/day` : ""}`
+        : "Not chosen";
+    return customerOperator.fullName ? `${customerOperator.fullName} · your operator` : "Not chosen";
+  })();
+
+  const estimatedTotal = quote && !quoteStale ? quote.pricing?.customerTotalMinor ?? null : null;
+
   if (loading) {
-    return <main className="shell"><p className="muted">Loading…</p></main>;
+    return <main className="shell"><p className="muted">Loading your order…</p></main>;
   }
 
+  const currentMeta = STEPS[step - 1];
+
   return (
-    <main className="shell">
+    <main className="shell wide">
       <div className="brand">
-        <h1>Configure &amp; book</h1>
-        <span>build your job step by step</span>
+        <h1>Build your equipment package</h1>
+        <span>machine → operator → inspection → delivery → final price</span>
       </div>
       <p className="muted">
-        <Link href="/dashboard">← Back to dashboard</Link> · <Link href="/directory">Browse the directory</Link>
+        <Link href="/dashboard">← Dashboard</Link> · <Link href="/directory">Browse the directory</Link>
       </p>
 
+      <div className="stepper" role="tablist" aria-label="Order steps">
+        {STEPS.map((s) => (
+          <button
+            key={s.n}
+            type="button"
+            className={`step-chip ${step === s.n ? "active" : ""} ${step > s.n ? "done" : ""}`}
+            onClick={() => jumpTo(s.n)}
+            disabled={busy}
+          >
+            <span className="n">{step > s.n ? "✓" : s.n}</span>
+            <span>{s.short}</span>
+          </button>
+        ))}
+      </div>
+
+      {draftResumed ? (
+        <div className="devcode">We restored your saved order — you&apos;re continuing where you left off.</div>
+      ) : null}
       {error ? <div className="card"><div className="error">{error}</div></div> : null}
 
-      <div className="card">
-        <h2>1 · Choose machine &amp; window</h2>
-        <label htmlFor="machine">Machine</label>
-        <select id="machine" value={machineId} onChange={(e) => setMachineId(e.target.value)}>
-          {machines.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.title} — {naira(m.rate?.dailyRateMinor)}/day (min {m.minRentalDays}d)
-            </option>
-          ))}
-        </select>
-        {selected ? (
-          <p className="hint">
-            {selected.category.name} · {selected.class.name} · supplied by {selected.supplier.displayName}
-          </p>
-        ) : null}
+      <div className="builder">
+        <div className="builder-main">
+          {step === 1 ? (
+            <div className="card">
+              <span className="eyebrow">Step 1 of 5</span>
+              <h2>Choose your machine</h2>
+              <p className="muted">The machine is the foundation of your package. Availability is confirmed when you request the order.</p>
 
-        <div className="field-row">
-          <div>
-            <label htmlFor="start">Start date</label>
-            <input id="start" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
-          </div>
-          <div>
-            <label htmlFor="end">End date</label>
-            <input id="end" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
-          </div>
-        </div>
-      </div>
-
-      <div className="card">
-        <h2>1b · Delivery site (optional)</h2>
-        <p className="hint">
-          Pin the worksite so mobilisation distance (and any distance-based flatbed pricing) can be computed.
-        </p>
-        <label htmlFor="site">Delivery address</label>
-        <div className="field-row">
-          <div>
-            <input
-              id="site"
-              value={siteQuery}
-              onChange={(e) => setSiteQuery(e.target.value)}
-              placeholder="e.g. Idu Industrial District, Abuja"
-            />
-          </div>
-          <div style={{ alignSelf: "flex-end" }}>
-            <button type="button" onClick={locateSite} disabled={busy}>
-              {busy ? "Working…" : "Locate"}
-            </button>
-          </div>
-        </div>
-        {site ? (
-          <p className="hint">
-            Pinned {site.label} ({site.latitude.toFixed(5)}, {site.longitude.toFixed(5)})
-            {site.serviceArea ? ` · service area: ${site.serviceArea}` : ""}.
-          </p>
-        ) : (
-          <p className="hint">Not pinned yet — leave blank if mobilisation is not distance-priced.</p>
-        )}
-
-        <label htmlFor="manual-distance">Manual distance override (km)</label>
-        <input
-          id="manual-distance"
-          type="number"
-          min="1"
-          step="0.1"
-          value={manualDistanceKm}
-          onChange={(e) => setManualDistanceKm(e.target.value)}
-          placeholder="Leave blank to use the provider estimate"
-        />
-      </div>
-
-      <div className="card">
-        <h2>2 · Pick your operator</h2>
-        <label htmlFor="operator">Who operates the machine?</label>
-        <select
-          id="operator"
-          value={operatorSource}
-          onChange={(e) => setOperatorSource(e.target.value as OperatorSource)}
-        >
-          {sources.map((s) => (
-            <option key={s} value={s}>{SOURCE_LABEL[s]}</option>
-          ))}
-        </select>
-
-        {operatorSource === "OWNER_MANDATED" ? (
-          <p className="hint">
-            {ownerOperator
-              ? `This machine is served by its owner's operator: ${ownerOperator.fullName}.`
-              : "This machine has no bundled operator — choose another option."}
-          </p>
-        ) : null}
-
-        {operatorSource === "PLATFORM" ? (
-          operators.length === 0 ? (
-            <p className="hint">No verified operators are listed in the directory yet.</p>
-          ) : (
-            <>
-              <label htmlFor="platform-op">Platform operator</label>
-              <select id="platform-op" value={platformOperatorId} onChange={(e) => setPlatformOperatorId(e.target.value)}>
-                {operators.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.fullName}
-                    {o.supplier ? ` — ${o.supplier}` : ""} ({naira(o.dailyRateMinor)}/day)
-                  </option>
-                ))}
-              </select>
-            </>
-          )
-        ) : null}
-
-        {operatorSource === "CUSTOMER_PROVIDED" ? (
-          <div className="field-row" style={{ marginTop: 12 }}>
-            <div>
-              <label htmlFor="co-name">Operator full name</label>
-              <input
-                id="co-name"
-                value={customerOperator.fullName}
-                onChange={(e) => setCustomerOperator({ ...customerOperator, fullName: e.target.value })}
-              />
-            </div>
-            <div>
-              <label htmlFor="co-phone">Operator phone</label>
-              <input
-                id="co-phone"
-                value={customerOperator.phone}
-                onChange={(e) => setCustomerOperator({ ...customerOperator, phone: e.target.value })}
-                placeholder="+234…"
-              />
-            </div>
-          </div>
-        ) : null}
-      </div>
-
-      <div className="card">
-        <h2>3 · Mobilisation &amp; extras</h2>
-        <label htmlFor="lowbed-toggle" className="inline" style={{ gap: 8 }}>
-          <input
-            id="lowbed-toggle"
-            type="checkbox"
-            style={{ width: "auto" }}
-            checked={includeLowbed}
-            onChange={(e) => setIncludeLowbed(e.target.checked)}
-          />
-          <span>Add flatbed (lowbed) mobilisation</span>
-        </label>
-        {includeLowbed ? (
-          lowbeds.length === 0 ? (
-            <p className="hint">No verified flatbeds are listed in the directory yet.</p>
-          ) : (
-            <>
-              <label htmlFor="lowbed">Flatbed truck</label>
-              <select id="lowbed" value={lowbedVehicleId} onChange={(e) => setLowbedVehicleId(e.target.value)}>
-                {lowbeds.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.plateNumber} — {l.payloadTons}t ({l.supplier}) · {naira(l.baseMinor)} base
-                  </option>
-                ))}
-              </select>
-            </>
-          )
-        ) : null}
-
-        <label htmlFor="pdi-toggle" className="inline" style={{ gap: 8, marginTop: 14 }}>
-          <input
-            id="pdi-toggle"
-            type="checkbox"
-            style={{ width: "auto" }}
-            checked={includePdi}
-            onChange={(e) => setIncludePdi(e.target.checked)}
-          />
-          <span>Add pre-delivery inspection (PDI)</span>
-        </label>
-
-        <button onClick={getQuote} disabled={busy || !machineId}>
-          {busy ? "Working…" : quote ? "Recompute quote" : "Get itemised quote"}
-        </button>
-      </div>
-
-      {quote ? (
-        <div className="card">
-          <h2>4 · Itemised quote</h2>
-          {quote.issues.length > 0 ? (
-            <div className="error">
-              {quote.issues.map((i) => i.message).join("; ")}
-            </div>
-          ) : null}
-
-          {quote.pricing ? (
-            <>
-              {quote.pricing.lines.map((l) => (
-                <div className="row" key={l.code}>
-                  <span className="k">{l.label}{l.quantity > 1 ? ` × ${l.quantity}` : ""}</span>
-                  <span>{naira(l.amountMinor)}</span>
-                </div>
-              ))}
-              <div className="row"><span className="k">Subtotal</span><span>{naira(quote.pricing.subtotalMinor)}</span></div>
-              <div className="row"><span className="k">Convenience fee</span><span>{naira(quote.pricing.customerFeeMinor)}</span></div>
-              <div className="row"><span className="k"><b>Total due</b></span><span><b>{naira(quote.pricing.customerTotalMinor)}</b></span></div>
-              <div className="row"><span className="k">Security deposit (held)</span><span>{naira(quote.pricing.depositMinor)}</span></div>
-              {quote.configuration.distanceKm ? (
-                <div className="row">
-                  <span className="k">Mobilisation distance</span>
-                  <span>
-                    {quote.configuration.distanceKm} km
-                    {quote.configuration.distanceSource === "MANUAL" ? " (manual)" : ""}
-                  </span>
-                </div>
-              ) : null}
-              <p className="hint">Priced with policy version {quote.policyVersion ?? "—"}. No hidden charges.</p>
-
-              {!quote.hold ? (
-                <button onClick={reserve} disabled={busy || quote.issues.length > 0}>
-                  {busy ? "Working…" : "Reserve machine (temporary hold)"}
-                </button>
+              {machines.length === 0 ? (
+                <p className="hint">No machines are listed yet.</p>
               ) : (
-                <>
-                  <div className="devcode">
-                    Held until {new Date(quote.hold.expiresAt).toLocaleTimeString()}.
-                  </div>
-                  {!booking ? (
-                    <button onClick={confirmBooking} disabled={busy}>
-                      {busy ? "Working…" : "Request confirmation from suppliers"}
-                    </button>
-                  ) : null}
-                </>
+                <div className="grid">
+                  {machines.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`machine-card ${machineId === m.id ? "selected" : ""}`}
+                      onClick={() => selectMachine(m.id)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => { if (e.key === "Enter") { selectMachine(m.id); } }}
+                    >
+                      <div className="machine-media" aria-hidden>🚧</div>
+                      <div className="machine-body">
+                        <div className="item-head">
+                          <strong>{m.title}</strong>
+                          <span className="badge-status">{m.status === "PUBLISHED" ? "Verified" : m.status}</span>
+                        </div>
+                        <p className="hint" style={{ marginTop: 4 }}>
+                          {m.category.name} · {m.class.name} · supplied by {m.supplier.displayName}
+                        </p>
+                        <div className="row" style={{ borderBottom: "none", paddingBottom: 0 }}>
+                          <span className="k">Daily rate</span>
+                          <span>
+                            {naira(m.rate?.dailyRateMinor)}/day · min {m.minRentalDays}d
+                          </span>
+                        </div>
+                        <div className="row" style={{ borderBottom: "none", paddingTop: 2 }}>
+                          <span className="k">Operator</span>
+                          <span>
+                            {m.operatorLockRule === "OWNER_MANDATED"
+                              ? "Owner's operator required"
+                              : m.operatorLockRule === "PLATFORM_REQUIRED"
+                                ? "Platform operator required"
+                                : m.ownerOperator
+                                  ? "Owner's operator available"
+                                  : "Your choice of operator"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
-            </>
-          ) : (
-            <p className="muted">Pricing unavailable — resolve the issues above.</p>
-          )}
-        </div>
-      ) : null}
 
-      {booking ? (
-        <div className="card">
-          <h2>5 · Booking {booking.reference}</h2>
-          <div className="row"><span className="k">Status</span><span>{booking.status}</span></div>
-          <div className="row"><span className="k">Total</span><span>{naira(booking.totals.customerTotalMinor)}</span></div>
-          <div className="row">
-            <span className="k">Window</span>
-            <span>{new Date(booking.startAt).toLocaleDateString()} → {new Date(booking.endAt).toLocaleDateString()}</span>
-          </div>
+              <div className="field-row" style={{ marginTop: 14 }}>
+                <div>
+                  <label htmlFor="start">Start date</label>
+                  <input id="start" type="date" value={startDate} onChange={(e) => { setStartDate(e.target.value); invalidateQuote(); }} />
+                </div>
+                <div>
+                  <label htmlFor="end">End date</label>
+                  <input id="end" type="date" value={endDate} onChange={(e) => { setEndDate(e.target.value); invalidateQuote(); }} />
+                </div>
+              </div>
+              <p className="hint">{days} day{days === 1 ? "" : "s"} on hire{selected?.minRentalDays ? ` · minimum ${selected.minRentalDays}` : ""}.</p>
 
-          <h2 style={{ marginTop: 16 }}>Confirmations</h2>
-          {booking.participants.map((p) => (
-            <div className="row" key={p.id}>
-              <span className="k">{p.partyType} · {p.displayName}</span>
-              <span>{p.status}</span>
+              <label htmlFor="site">Project / site location</label>
+              <div className="field-row">
+                <div>
+                  <input
+                    id="site"
+                    value={siteQuery}
+                    onChange={(e) => setSiteQuery(e.target.value)}
+                    placeholder="e.g. Idu Industrial District, Abuja"
+                  />
+                </div>
+                <div style={{ alignSelf: "flex-end" }}>
+                  <button type="button" onClick={locateSite} disabled={busy}>
+                    {busy ? "Working…" : "Locate"}
+                  </button>
+                </div>
+              </div>
+              <p className="hint">
+                {site
+                  ? `Pinned ${site.label}${site.serviceArea ? ` · service area: ${site.serviceArea}` : ""}.`
+                  : "Pin your worksite so mobilisation distance can be calculated."}
+              </p>
             </div>
-          ))}
+          ) : null}
 
-          {booking.status === "AWAITING_PAYMENT" ? (
-            <>
-              <button onClick={payNow} disabled={busy || !!intentId}>
-                {busy ? "Working…" : intentId ? "Payment started" : "Pay now (escrow)"}
+          {step === 2 ? (
+            <div className="card">
+              <span className="eyebrow">Step 2 of 5</span>
+              <h2>Choose your operator</h2>
+              <p className="muted">Pick the professional who will run the machine, or bring your own.</p>
+
+              <label htmlFor="operator">Who operates the machine?</label>
+              <select
+                id="operator"
+                value={operatorSource}
+                onChange={(e) => { setOperatorSource(e.target.value as OperatorSource); invalidateQuote(); }}
+              >
+                {sources.map((s) => (
+                  <option key={s} value={s}>{SOURCE_LABEL[s]}</option>
+                ))}
+              </select>
+
+              {operatorSource === "OWNER_MANDATED" ? (
+                <p className="hint">
+                  {ownerOperator
+                    ? `This machine is served by its owner's operator: ${ownerOperator.fullName}. No separate operator fee.`
+                    : "This machine has no bundled operator — choose another option."}
+                </p>
+              ) : null}
+
+              {operatorSource === "PLATFORM" ? (
+                operators.length === 0 ? (
+                  <p className="hint">No verified operators are listed yet.</p>
+                ) : (
+                  <>
+                    <p className="hint" style={{ marginTop: 12 }}>
+                      Every operator below has cleared document checks. Compare a few, then pick who runs your machine.
+                    </p>
+                    <div className="grid" style={{ marginTop: 12 }}>
+                      {operators.map((o) => (
+                        <OperatorCard
+                          key={o.id}
+                          operator={o}
+                          selected={effectiveOperatorId === o.id}
+                          compareSelected={compareIds.includes(o.id)}
+                          onSelect={() => selectOperator(o.id)}
+                          onToggleCompare={() => toggleCompare(o.id)}
+                        />
+                      ))}
+                    </div>
+
+                    {compareOperators.length >= 2 ? (
+                      <div className="compare-table-wrap">
+                        <table className="compare-table">
+                          <thead>
+                            <tr>
+                              <th>Compare</th>
+                              {compareOperators.map((o) => <th key={o.id}>{o.fullName}</th>)}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr>
+                              <th>Daily rate</th>
+                              {compareOperators.map((o) => <td key={o.id}>{naira(o.dailyRateMinor)}/day</td>)}
+                            </tr>
+                            <tr>
+                              <th>Experience</th>
+                              {compareOperators.map((o) => <td key={o.id}>{o.yearsExperience ? `${o.yearsExperience} yrs` : "—"}</td>)}
+                            </tr>
+                            <tr>
+                              <th>Rating</th>
+                              {compareOperators.map((o) => (
+                                <td key={o.id}>{o.rating !== null ? `★ ${o.rating.toFixed(1)} (${o.reviewCount})` : o.ratingLabel ?? "Not yet rated"}</td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <th>Availability</th>
+                              {compareOperators.map((o) => <td key={o.id}>{o.availabilityStatus}</td>)}
+                            </tr>
+                            <tr>
+                              <th>Service area</th>
+                              {compareOperators.map((o) => (
+                                <td key={o.id}>{o.serviceAreas.map((s) => s.name).join(", ") || "—"}</td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <th>Competencies</th>
+                              {compareOperators.map((o) => (
+                                <td key={o.id}>{o.competencies.map((c) => c.name).join(", ") || "—"}</td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <th />
+                              {compareOperators.map((o) => (
+                                <td key={o.id}>
+                                  <button type="button" className="btn sm" onClick={() => selectOperator(o.id)}>
+                                    Select
+                                  </button>
+                                </td>
+                              ))}
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : null}
+                  </>
+                )
+              ) : null}
+
+              {operatorSource === "CUSTOMER_PROVIDED" ? (
+                <div className="field-row" style={{ marginTop: 12 }}>
+                  <div>
+                    <label htmlFor="co-name">Operator full name</label>
+                    <input
+                      id="co-name"
+                      value={customerOperator.fullName}
+                      onChange={(e) => { setCustomerOperator({ ...customerOperator, fullName: e.target.value }); invalidateQuote(); }}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="co-phone">Operator phone</label>
+                    <input
+                      id="co-phone"
+                      value={customerOperator.phone}
+                      onChange={(e) => { setCustomerOperator({ ...customerOperator, phone: e.target.value }); invalidateQuote(); }}
+                      placeholder="+234…"
+                    />
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {step === 3 ? (
+            <div className="card">
+              <span className="eyebrow">Step 3 of 5</span>
+              <h2>Add inspection</h2>
+              <p className="muted">
+                A pre-delivery inspection (PDI) is an independent check of the machine before it is
+                mobilised. It protects you from inheriting someone else&apos;s fault.
+              </p>
+
+              <ul className="checklist">
+                <li><span>Hydraulics, engine, undercarriage and safety systems checked</span><span className="done">by a technician</span></li>
+                <li><span>A timestamped inspection report with photo evidence</span><span className="done">to you</span></li>
+                <li><span>If the machine fails, it is not dispatched to you</span><span className="done">protected</span></li>
+                <li><span>Inspection happens before the lowbed leaves the yard</span><span className="done">sequenced</span></li>
+              </ul>
+
+              <label htmlFor="pdi-toggle" className="inline" style={{ gap: 8, marginTop: 14 }}>
+                <input
+                  id="pdi-toggle"
+                  type="checkbox"
+                  style={{ width: "auto" }}
+                  checked={includePdi}
+                  onChange={(e) => { setIncludePdi(e.target.checked); invalidateQuote(); api.track("pdi_selected", { includePdi: e.target.checked }); }}
+                />
+                <span>Add pre-delivery inspection (PDI) — {naira("3500000")}</span>
+              </label>
+              <p className="hint">
+                Recommended for most jobs. Some machines or pilot policies require PDI — if so, we
+                will flag it before you can confirm dispatch.
+              </p>
+            </div>
+          ) : null}
+
+          {step === 4 ? (
+            <div className="card">
+              <span className="eyebrow">Step 4 of 5</span>
+              <h2>Arrange delivery</h2>
+              <p className="muted">
+                Mobilisation moves the machine from its yard to your site. It is part of your order,
+                not a hidden back-office cost.
+              </p>
+
+              <div className="journey">
+                <span className="journey-node">Yard</span>
+                <span className="journey-arrow">→</span>
+                <span className="journey-node">Lowbed</span>
+                <span className="journey-arrow">→</span>
+                <span className="journey-node">Project site</span>
+                <span className="journey-arrow">→</span>
+                <span className="journey-node">Handover</span>
+              </div>
+
+              <label htmlFor="lowbed-toggle" className="inline" style={{ gap: 8, marginTop: 14 }}>
+                <input
+                  id="lowbed-toggle"
+                  type="checkbox"
+                  style={{ width: "auto" }}
+                  checked={includeLowbed}
+                  onChange={(e) => { setIncludeLowbed(e.target.checked); invalidateQuote(); api.track("delivery_selected", { includeLowbed: e.target.checked }); }}
+                />
+                <span>Add lowbed mobilisation</span>
+              </label>
+
+              {includeLowbed ? (
+                lowbeds.length === 0 ? (
+                  <p className="hint">No verified flatbeds are listed yet.</p>
+                ) : (
+                  <>
+                    <label htmlFor="lowbed">Flatbed truck</label>
+                    <select id="lowbed" value={lowbedVehicleId} onChange={(e) => { setLowbedVehicleId(e.target.value); invalidateQuote(); }}>
+                      {lowbeds.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.plateNumber} — {l.payloadTons}t ({l.supplier}) · {naira(l.baseMinor)} base
+                        </option>
+                      ))}
+                    </select>
+                    <p className="hint">
+                      Includes loading, haulage and positioning. Charge depends on distance and
+                      payload; the exact figure is confirmed on your quote.
+                    </p>
+                  </>
+                )
+              ) : null}
+
+              <label htmlFor="manual-distance" style={{ marginTop: 14 }}>Distance override (km, optional)</label>
+              <input
+                id="manual-distance"
+                type="number"
+                min="1"
+                step="0.1"
+                value={manualDistanceKm}
+                onChange={(e) => { setManualDistanceKm(e.target.value); invalidateQuote(); }}
+                placeholder="Leave blank to use our distance estimate"
+              />
+              <p className="hint">
+                {site ? "Your site is pinned — we estimate the mobilisation corridor automatically." : "Pin your site in step 1 for an automatic estimate."}
+              </p>
+            </div>
+          ) : null}
+
+          {step === 5 ? (
+            <div className="card">
+              <span className="eyebrow">Step 5 of 5</span>
+              <h2>Review your final price</h2>
+
+              {quote && quote.issues.length > 0 ? (
+                <div className="error">{quote.issues.join("; ")}</div>
+              ) : null}
+
+              {quoteStale ? (
+                <div className="devcode">Your order changed since this price was calculated. Recompute to refresh.</div>
+              ) : null}
+
+              {quote?.pricing ? (
+                <>
+                  {quote.pricing.lines.map((l) => (
+                    <div className="row" key={l.code}>
+                      <span className="k">{l.label}{l.quantity > 1 ? ` × ${l.quantity}` : ""}</span>
+                      <span>{naira(l.amountMinor)}</span>
+                    </div>
+                  ))}
+                  <div className="row"><span className="k">Subtotal</span><span>{naira(quote.pricing.subtotalMinor)}</span></div>
+                  <div className="row"><span className="k">Service fee</span><span>{naira(quote.pricing.customerFeeMinor)}</span></div>
+                  <div className="row"><span className="k"><b>Total customer price</b></span><span><b>{naira(quote.pricing.customerTotalMinor)}</b></span></div>
+                  <div className="row"><span className="k">Refundable deposit (held)</span><span>{naira(quote.pricing.depositMinor)}</span></div>
+                  {quote.configuration.distanceKm ? (
+                    <div className="row">
+                      <span className="k">Mobilisation distance</span>
+                      <span>
+                        {quote.configuration.distanceKm} km
+                        {quote.configuration.distanceSource === "MANUAL" ? " (manual)" : ""}
+                      </span>
+                    </div>
+                  ) : null}
+                  <p className="hint">
+                    Prices are provisional until every party confirms. Availability is not final yet —
+                    requesting confirmation places a short hold on the machine.
+                  </p>
+
+                  {quoteStale ? (
+                    <button onClick={() => computeQuote(5)} disabled={busy}>
+                      {busy ? "Working…" : "Recompute price"}
+                    </button>
+                  ) : !quote.hold ? (
+                    <button onClick={reserve} disabled={busy || quote.issues.length > 0}>
+                      {busy ? "Working…" : "Request confirmation (hold the machine)"}
+                    </button>
+                  ) : (
+                    <>
+                      <div className="devcode">
+                        Held until {new Date(quote.hold.expiresAt).toLocaleTimeString()}. Availability
+                        is confirmed while the hold is active.
+                      </div>
+                      {!booking ? (
+                        <button onClick={confirmBooking} disabled={busy}>
+                          {busy ? "Working…" : "Confirm order with suppliers"}
+                        </button>
+                      ) : null}
+                    </>
+                  )}
+                </>
+              ) : (
+                <p className="muted">Pricing unavailable — resolve the issues above before continuing.</p>
+              )}
+
+              {booking ? (
+                <div className="item" style={{ marginTop: 16 }}>
+                  <h3 style={{ marginTop: 0 }}>Order {booking.reference}</h3>
+                  <div className="row"><span className="k">Status</span><span>{booking.status}</span></div>
+                  <div className="row"><span className="k">Total</span><span>{naira(booking.totals.customerTotalMinor)}</span></div>
+                  <div className="row">
+                    <span className="k">Window</span>
+                    <span>{new Date(booking.startAt).toLocaleDateString()} → {new Date(booking.endAt).toLocaleDateString()}</span>
+                  </div>
+                  {booking.participants.map((p) => (
+                    <div className="row" key={p.id}>
+                      <span className="k">{p.partyType} · {p.displayName}</span>
+                      <span>{p.status}</span>
+                    </div>
+                  ))}
+                  {booking.status === "AWAITING_PAYMENT" ? (
+                    <>
+                      <button onClick={payNow} disabled={busy || !!intentId}>
+                        {busy ? "Working…" : intentId ? "Payment started" : "Pay deposit (escrow)"}
+                      </button>
+                      {intentId ? (
+                        <button onClick={verifyPayment} disabled={busy}>
+                          {busy ? "Working…" : "I've paid — verify"}
+                        </button>
+                      ) : null}
+                    </>
+                  ) : null}
+                  {booking.status === "PAID" || booking.invoices.length > 0 ? (
+                    <div className="devcode">Paid into escrow. {booking.invoices[0] ? `Invoice ${booking.invoices[0].number}.` : ""}</div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="card">
+            <div className="inline" style={{ justifyContent: "space-between" }}>
+              <button className="ghost" style={{ width: "auto" }} onClick={goBack} disabled={busy || step === 1}>
+                ← Back
               </button>
-              {intentId ? (
-                <button onClick={verifyPayment} disabled={busy}>
-                  {busy ? "Working…" : "I've paid — verify"}
+              {step < 5 ? (
+                <button style={{ width: "auto" }} onClick={goNext} disabled={busy}>
+                  {busy ? "Working…" : `Continue to ${STEPS[step].short}`}
                 </button>
               ) : null}
-            </>
-          ) : null}
-
-          {booking.status === "PAID" || booking.invoices.length > 0 ? (
-            <div className="devcode">Paid into escrow. {booking.invoices[0] ? `Invoice ${booking.invoices[0].number}.` : ""}</div>
-          ) : null}
+            </div>
+          </div>
         </div>
-      ) : null}
+
+        <aside className="builder-aside">
+          <details className="card" open>
+            <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+              Your order · {currentMeta.short}
+            </summary>
+            <div className="summary-line">
+              <span className="k">Machine</span>
+              <span>{selected ? selected.title : "Not chosen"}</span>
+            </div>
+            <div className="summary-line">
+              <span className="k">Hire window</span>
+              <span>{formatDate(startDate)} → {formatDate(endDate)}</span>
+            </div>
+            <div className="summary-line">
+              <span className="k">Operator</span>
+              <span>{operatorSummary}</span>
+            </div>
+            <div className="summary-line">
+              <span className="k">Inspection</span>
+              <span>{includePdi ? "PDI added" : "Not added"}</span>
+            </div>
+            <div className="summary-line">
+              <span className="k">Delivery</span>
+              <span>{includeLowbed ? (selectedLowbed ? `${selectedLowbed.plateNumber} (${selectedLowbed.payloadTons}t)` : "Lowbed added") : "Not added"}</span>
+            </div>
+            <div className="summary-line">
+              <span className="k">Site</span>
+              <span>{site ? site.label : siteQuery || "Not pinned"}</span>
+            </div>
+            <div className="summary-total">
+              <span>Estimated total</span>
+              <span>{estimatedTotal ? naira(estimatedTotal) : "—"}</span>
+            </div>
+            <p className="hint">
+              {estimatedTotal
+                ? "Provisional until all parties confirm."
+                : "Continue to the final step to see your itemised price."}
+            </p>
+            <p className="badge-status">
+              {savedAt ? `Draft saved ${new Date(savedAt).toLocaleTimeString()}` : "Draft not saved yet"}
+            </p>
+            <p className="hint"><Link href="/dashboard">Save & leave</Link></p>
+          </details>
+        </aside>
+      </div>
     </main>
   );
 }

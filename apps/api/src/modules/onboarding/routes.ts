@@ -24,6 +24,7 @@ import {
   onboardingOperatorSchema,
   onboardingSupplierSchema,
   operatorCredentialSchema,
+  operatorExperienceSchema,
   supplierDocumentSchema,
   updateOnboardingMachineSchema,
   updateOnboardingOperatorSchema,
@@ -296,6 +297,7 @@ export async function onboardingRoutes(app: FastifyInstance) {
         rates: { where: { effectiveTo: null }, orderBy: { effectiveFrom: "desc" }, take: 1 },
         competencies: { include: { class: { select: { code: true, name: true } } } },
         serviceAreas: { include: { serviceArea: { select: { code: true, name: true } } } },
+        experiences: { orderBy: { createdAt: "asc" } },
       },
       orderBy: { createdAt: "asc" },
       take: OVERVIEW_COLLECTION_CAP,
@@ -501,6 +503,8 @@ export async function onboardingRoutes(app: FastifyInstance) {
     const me = await app.prisma.user.findUniqueOrThrow({ where: { id: auth.userId } });
     const phone = normalisePhone(input.phone ?? me.phoneE164);
 
+    if (input.photoAssetId) await assertOwnedAsset(app, auth, input.photoAssetId);
+
     const operator = await app.prisma.operatorProfile.create({
       data: {
         supplierProfileId: input.supplierProfileId ?? null,
@@ -510,6 +514,12 @@ export async function onboardingRoutes(app: FastifyInstance) {
         status: "DRAFT",
         ownerLockedBySupplierId: input.supplierProfileId ?? null,
         primaryCityId: input.primaryCityId ?? null,
+        headline: input.headline ?? null,
+        summary: input.summary ?? null,
+        photoAssetId: input.photoAssetId ?? null,
+        languages: input.languages ?? [],
+        yearsExperience: input.yearsExperience ?? null,
+        availabilityStatus: input.availabilityStatus ?? "AVAILABLE",
         rates: input.dailyRateMinor
           ? {
               create: {
@@ -547,6 +557,7 @@ export async function onboardingRoutes(app: FastifyInstance) {
         rates: { where: { effectiveTo: null }, orderBy: { effectiveFrom: "desc" }, take: 1 },
         competencies: { include: { class: true } },
         serviceAreas: { include: { serviceArea: true } },
+        experiences: { orderBy: { createdAt: "asc" } },
       },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       ...cursorArgs(query),
@@ -562,6 +573,7 @@ export async function onboardingRoutes(app: FastifyInstance) {
     await requireOwnOperator(app, auth, id);
 
     const { dailyRateMinor, classCodes, serviceAreaCodes, ...scalar } = input;
+    if (scalar.photoAssetId) await assertOwnedAsset(app, auth, scalar.photoAssetId);
     const updated = await app.prisma.operatorProfile.update({ where: { id }, data: scalar });
 
     if (dailyRateMinor !== undefined) {
@@ -616,6 +628,11 @@ export async function onboardingRoutes(app: FastifyInstance) {
       entityId: credential.id,
       after: { credentialType: credential.credentialType },
     });
+    await app.track.event({
+      event: "operator_credential_submitted",
+      actorUserId: auth.userId,
+      properties: { operatorProfileId: id, credentialType: credential.credentialType },
+    });
 
     return reply.code(201).send(jsonSafe(credential));
   });
@@ -663,7 +680,101 @@ export async function onboardingRoutes(app: FastifyInstance) {
       before: { status: operator.status },
       after: { status: updated.status },
     });
+    await app.track.event({
+      event: "operator_profile_completed",
+      actorUserId: auth.userId,
+      properties: { operatorProfileId: id },
+    });
 
+    return reply.send(jsonSafe(updated));
+  });
+
+  // --- Professional profile: experience, publish, unpublish ---------------
+
+  app.post("/v1/onboarding/operators/:id/experience", selfOnly, async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const input = parseOrThrow(operatorExperienceSchema, request.body);
+    await requireOwnOperator(app, auth, id);
+
+    const experience = await app.prisma.operatorExperience.create({
+      data: {
+        operatorProfileId: id,
+        projectType: input.projectType,
+        role: input.role,
+        startedAt: input.startedAt ?? null,
+        endedAt: input.endedAt ?? null,
+        machineClasses: input.machineClasses ?? [],
+        description: input.description ?? null,
+      },
+    });
+
+    await app.audit.record({
+      actorUserId: auth.userId,
+      action: "operator.experience_added",
+      entityType: "OperatorExperience",
+      entityId: experience.id,
+      after: { projectType: experience.projectType, role: experience.role },
+    });
+
+    return reply.code(201).send(jsonSafe(experience));
+  });
+
+  app.delete("/v1/onboarding/operators/:id/experience/:experienceId", selfOnly, async (request, reply) => {
+    const auth = request.auth!;
+    const { id, experienceId } = request.params as { id: string; experienceId: string };
+    await requireOwnOperator(app, auth, id);
+    const removed = await app.prisma.operatorExperience.deleteMany({
+      where: { id: experienceId, operatorProfileId: id },
+    });
+    if (removed.count === 0) throw notFound("Experience entry not found");
+    return reply.send({ ok: true });
+  });
+
+  /**
+   * Publish a verified operator into the customer-facing directory. The brief
+   * (§6) separates verification (identity/competence) from publication
+   * (visibility): an operator must be VERIFIED before they can be published.
+   */
+  app.post("/v1/onboarding/operators/:id/publish", selfOnly, async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const operator = await requireOwnOperator(app, auth, id);
+    if (operator.status !== "VERIFIED") {
+      throw conflict("Your profile must be verified before it can be published");
+    }
+    const updated = await app.prisma.operatorProfile.update({
+      where: { id },
+      data: { isPublic: true, lastActiveAt: new Date() },
+    });
+    await app.audit.record({
+      actorUserId: auth.userId,
+      action: "operator.published",
+      entityType: "OperatorProfile",
+      entityId: id,
+    });
+    await app.track.event({
+      event: "operator_profile_published",
+      actorUserId: auth.userId,
+      properties: { operatorProfileId: id },
+    });
+    return reply.send(jsonSafe(updated));
+  });
+
+  app.post("/v1/onboarding/operators/:id/unpublish", selfOnly, async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    await requireOwnOperator(app, auth, id);
+    const updated = await app.prisma.operatorProfile.update({
+      where: { id },
+      data: { isPublic: false },
+    });
+    await app.audit.record({
+      actorUserId: auth.userId,
+      action: "operator.unpublished",
+      entityType: "OperatorProfile",
+      entityId: id,
+    });
     return reply.send(jsonSafe(updated));
   });
 
@@ -900,6 +1011,16 @@ async function replaceServiceAreas(app: FastifyInstance, operatorProfileId: stri
     if (!area) continue;
     await app.prisma.operatorServiceArea.create({ data: { operatorProfileId, serviceAreaId: area.id } });
   }
+}
+
+/** A photo/profile asset must exist and belong to the caller (or be staff). */
+async function assertOwnedAsset(app: FastifyInstance, auth: AuthContext, assetId: string) {
+  const asset = await app.prisma.asset.findUnique({ where: { id: assetId } });
+  if (!asset || asset.deletedAt) throw notFound("Uploaded asset not found");
+  if (!auth.isPlatformStaff && asset.uploadedById !== auth.userId) {
+    throw forbidden("You do not have access to this asset");
+  }
+  return asset;
 }
 
 /** A lowbed is selectable for mobilisation if it is verified or owned by the caller. */

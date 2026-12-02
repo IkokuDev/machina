@@ -1,9 +1,16 @@
 import type { FastifyInstance } from "fastify";
-import { unauthorized, newOtp, permissionsForRoles, type Permission, type Role } from "@abuja/shared";
+import {
+  unauthorized,
+  newOtp,
+  permissionsForRoles,
+  type OrganisationType,
+  type Permission,
+  type Role,
+} from "@abuja/shared";
 import { env, isProduction, isStaging } from "../../env.js";
 import { hashSecret, newOpaqueToken, normalisePhone, sha256Hex, verifySecret } from "../../lib/crypto.js";
 import { dispatchNotification, renderTemplate } from "../../lib/notifications.js";
-import type { VerifyOtpInput } from "./schemas.js";
+import type { SignupIntent, VerifyOtpInput } from "./schemas.js";
 
 const REFRESH_TTL_DAYS = 30;
 const MAX_OTP_ATTEMPTS = 5;
@@ -92,7 +99,13 @@ export async function verifyOtp(app: FastifyInstance, input: VerifyOtpInput) {
   let created = false;
   if (!user) {
     created = true;
-    user = await createUserWithIndividualOrg(app, phone, input.fullName ?? "New Contractor");
+    user = await createUserAccount(app, {
+      phone,
+      fullName: input.fullName ?? "New Contractor",
+      email: input.email ?? null,
+      intent: input.intent ?? "CUSTOMER",
+      companyName: input.companyName ?? null,
+    });
   } else {
     user = await app.prisma.user.update({
       where: { id: user.id },
@@ -118,26 +131,60 @@ export async function verifyOtp(app: FastifyInstance, input: VerifyOtpInput) {
     sourceChannel: "API",
   });
 
-  return { user, tokens: tokensFor(app, user.id, session.id, refreshToken) };
+  if (created) {
+    await app.track.event({
+      event: "sign_up_completed",
+      actorUserId: user.id,
+      organisationId: user.defaultOrgId ?? undefined,
+      properties: { intent: input.intent ?? "CUSTOMER" },
+    });
+  }
+
+  return { user, tokens: tokensFor(app, user.id, session.id, refreshToken), created };
 }
 
-async function createUserWithIndividualOrg(app: FastifyInstance, phone: string, fullName: string) {
+/**
+ * Registration: create the user, the organisation that matches their stated
+ * intent, their membership and their role. A contractor gets an INDIVIDUAL org
+ * with the CUSTOMER role; a machinery owner gets a SUPPLIER org with
+ * MACHINE_OWNER; an operator gets an INDIVIDUAL org with the OPERATOR role. All
+ * three retain `onboarding:self` so they can still self-serve supply profiles.
+ */
+const INTENT_ACCOUNT: Record<SignupIntent, { type: OrganisationType; role: Role }> = {
+  CUSTOMER: { type: "INDIVIDUAL", role: "CUSTOMER" },
+  SUPPLIER: { type: "SUPPLIER", role: "MACHINE_OWNER" },
+  OPERATOR: { type: "INDIVIDUAL", role: "OPERATOR" },
+};
+
+async function createUserAccount(
+  app: FastifyInstance,
+  input: { phone: string; fullName: string; email: string | null; intent: SignupIntent; companyName: string | null },
+) {
   const country = await app.prisma.country.findFirst({ where: { isActive: true } });
   if (!country) throw new Error("No active country configured — run the seed");
 
+  const { type, role } = INTENT_ACCOUNT[input.intent];
+
   const user = await app.prisma.user.create({
-    data: { phoneE164: phone, fullName, phoneVerifiedAt: new Date(), lastLoginAt: new Date() },
+    data: {
+      phoneE164: input.phone,
+      fullName: input.fullName,
+      email: input.email,
+      phoneVerifiedAt: new Date(),
+      lastLoginAt: new Date(),
+    },
   });
 
+  const orgName = input.intent === "CUSTOMER" ? input.fullName : input.companyName ?? input.fullName;
   const org = await app.prisma.organisation.create({
-    data: { type: "INDIVIDUAL", name: fullName, countryId: country.id },
+    data: { type, name: orgName, countryId: country.id },
   });
 
   await app.prisma.orgMembership.create({
     data: { organisationId: org.id, userId: user.id, status: "ACTIVE", title: "Owner" },
   });
   await app.prisma.roleAssignment.create({
-    data: { userId: user.id, organisationId: org.id, role: "CUSTOMER" },
+    data: { userId: user.id, organisationId: org.id, role },
   });
 
   return app.prisma.user.update({ where: { id: user.id }, data: { defaultOrgId: org.id } });

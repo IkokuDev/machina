@@ -87,10 +87,16 @@ export default function HomePage() {
           <a href="#how">How it works</a>
           <a href="#pricing">Pricing</a>
           <Link href="/directory">Directory</Link>
+          <a href="#partners">Partners</a>
           <a href="#coverage">Coverage</a>
-          <Link href={authed ? "/dashboard" : "/login"} className="btn sm">
-            {authed ? "Go to console" : "Sign in"}
-          </Link>
+          {authed ? (
+            <Link href="/dashboard" className="btn sm">Go to console</Link>
+          ) : (
+            <>
+              <Link href="/login" className="btn ghost sm">Sign in</Link>
+              <Link href="/signup" className="btn sm">Create account</Link>
+            </>
+          )}
         </div>
       </nav>
 
@@ -105,11 +111,16 @@ export default function HomePage() {
           </p>
           <div className="cta-row">
             <Link href="/book" className="btn">
-              Get an instant quote
+              Build your equipment package
             </Link>
-            <Link href={authed ? "/dashboard" : "/login"} className="btn ghost">
-              {authed ? "Open the console" : "Sign in"}
-            </Link>
+            {authed ? (
+              <Link href="/dashboard" className="btn ghost">Open the console</Link>
+            ) : (
+              <>
+                <Link href="/signup" className="btn ghost">Create an account</Link>
+                <Link href="/login" className="btn ghost">Sign in</Link>
+              </>
+            )}
           </div>
           <div className="trust">
             <span className="chip">Verified suppliers</span>
@@ -248,6 +259,39 @@ export default function HomePage() {
         </div>
       </section>
 
+      <section className="section" id="partners">
+        <span className="eyebrow">Suppliers &amp; operators</span>
+        <h2 className="heading">Supply the fleet, or operate it</h2>
+        <p className="sub">
+          Machine owners, lowbed providers and certified operators join the platform to win work.
+          Build a professional profile, submit your credentials, and get paid through escrow.
+        </p>
+        <div className="grid cols-2">
+          <div className="feature">
+            <span className="ico" aria-hidden>🚜</span>
+            <h3>List equipment / join as a supplier</h3>
+            <p>
+              Add your machines, attachments and mobilisation capacity. Verified suppliers can be
+              booked and receive escrow-released payouts after delivery.
+            </p>
+            <div className="cta-row" style={{ marginTop: 16 }}>
+              <Link href="/signup" className="btn">Join as a supplier</Link>
+            </div>
+          </div>
+          <div className="feature">
+            <span className="ico" aria-hidden>🧑‍🔧</span>
+            <h3>Join as an operator</h3>
+            <p>
+              Create a professional profile with your machine competencies, experience, credentials
+              and availability — and get matched to operating work on your terms.
+            </p>
+            <div className="cta-row" style={{ marginTop: 16 }}>
+              <Link href="/signup" className="btn">Join as an operator</Link>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section className="section">
         <div className="band">
           <div>
@@ -256,17 +300,28 @@ export default function HomePage() {
           </div>
           <div className="cta-row">
             <Link href="/book" className="btn">
-              Get an instant quote
+              Build your equipment package
             </Link>
-            <Link href={authed ? "/dashboard" : "/login"} className="btn ghost">
-              {authed ? "Open the console" : "Sign in"}
-            </Link>
+            {authed ? (
+              <Link href="/dashboard" className="btn ghost">Open the console</Link>
+            ) : (
+              <>
+                <Link href="/signup" className="btn ghost">Create an account</Link>
+                <Link href="/login" className="btn ghost">Sign in</Link>
+              </>
+            )}
           </div>
         </div>
       </section>
 
       <footer className="site-footer">
         <span>© {new Date().getFullYear()} Abuja Machinery — heavy equipment rental &amp; mobilisation.</span>
+        <span className="inline">
+          <Link href="/book">Build a package</Link>
+          <Link href="/signup">Create an account</Link>
+          <Link href="/login">Sign in</Link>
+          <Link href="/directory">Directory</Link>
+        </span>
         <span>Pilot coverage: Abuja FCT. Rates shown are indicative and confirmed on your quote.</span>
       </footer>
     </main>

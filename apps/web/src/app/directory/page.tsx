@@ -9,6 +9,7 @@ import {
   type DirectoryLowbed,
   type DirectoryOperator,
 } from "@/lib/api";
+import { OperatorCard } from "@/components/OperatorCard";
 
 type City = { id: string; code: string; name: string };
 type Category = { code: string; name: string; classes: { code: string; name: string }[] };
@@ -150,21 +151,7 @@ export default function DirectoryPage() {
         ) : (
           <div className="grid cols-3">
             {operators.map((o) => (
-              <div className="feature" key={o.id}>
-                <h3>{o.fullName}</h3>
-                <p>{o.supplier ? `via ${o.supplier}` : "Independent operator"}</p>
-                <div className="amount" style={{ fontSize: "1.1rem", fontWeight: 700, marginTop: 8 }}>
-                  {naira(o.dailyRateMinor)} <span className="unit">/ day</span>
-                </div>
-                <div className="chips" style={{ marginTop: 12 }}>
-                  {o.competencies.map((c) => (
-                    <span className="chip" key={c.code}>{c.name}</span>
-                  ))}
-                  {o.serviceAreas.map((s) => (
-                    <span className="chip" key={s.code}>{s.name}</span>
-                  ))}
-                </div>
-              </div>
+              <OperatorCard key={o.id} operator={o} />
             ))}
           </div>
         )}

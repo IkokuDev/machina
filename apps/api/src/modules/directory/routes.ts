@@ -1,14 +1,18 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { Prisma } from "@abuja/db";
+import { notFound } from "@abuja/shared";
 import { jsonSafe } from "../../lib/json.js";
 import { parseOrThrow } from "../../lib/http.js";
 import { cursorArgs, cursorPaginationSchema, toCursorPage } from "../../lib/pagination.js";
+import { operatorCard, operatorProfile } from "./profile.js";
 
 /**
  * Public supply directory (brief §3). The customer configurator picks the
  * "ingredients" of an order from here — a verified machine, operator and
  * flatbed — so the app behaves like a build-your-own flow rather than a fixed
- * bundle. Only verified supply is ever exposed.
+ * bundle. Only verified, published supply is ever exposed, and operator
+ * profiles are returned through a customer-safe projection (UX correction §5.4).
  */
 
 const operatorQuery = cursorPaginationSchema.extend({
@@ -21,6 +25,14 @@ const lowbedQuery = cursorPaginationSchema.extend({
   cityCode: z.string().optional(),
   minPayloadTons: z.coerce.number().positive().optional(),
 });
+
+/** Relations every operator projection needs, kept in one place. */
+const operatorIncludes = {
+  rates: { where: { effectiveTo: null }, orderBy: { effectiveFrom: "desc" }, take: 1 },
+  competencies: { include: { class: { select: { code: true, name: true } } } },
+  serviceAreas: { include: { serviceArea: { select: { code: true, name: true } } } },
+  supplierProfile: { select: { displayName: true } },
+} satisfies Prisma.OperatorProfileInclude;
 
 export async function directoryRoutes(app: FastifyInstance) {
   app.get("/v1/directory/operators", { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } }, async (request, reply) => {
@@ -36,6 +48,9 @@ export async function directoryRoutes(app: FastifyInstance) {
     const operators = await app.prisma.operatorProfile.findMany({
       where: {
         status: "VERIFIED",
+        isPublic: true,
+        // Never surface an operator whose credential has lapsed.
+        credentials: { none: { expiresAt: { lt: new Date() } } },
         OR: [{ supplierProfileId: null }, { supplierProfile: { status: "VERIFIED" } }],
         ...(cityId ? { primaryCityId: cityId } : {}),
         ...(query.classCode ? { competencies: { some: { class: { code: query.classCode } } } } : {}),
@@ -43,12 +58,7 @@ export async function directoryRoutes(app: FastifyInstance) {
           ? { competencies: { some: { class: { category: { code: query.categoryCode } } } } }
           : {}),
       },
-      include: {
-        rates: { where: { effectiveTo: null }, orderBy: { effectiveFrom: "desc" }, take: 1 },
-        competencies: { include: { class: { select: { code: true, name: true } } } },
-        serviceAreas: { include: { serviceArea: { select: { code: true, name: true } } } },
-        supplierProfile: { select: { displayName: true } },
-      },
+      include: operatorIncludes,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       ...cursorArgs(query),
     });
@@ -56,20 +66,49 @@ export async function directoryRoutes(app: FastifyInstance) {
 
     return reply.send(
       jsonSafe({
-        items: page.items.map((o) => ({
-          id: o.id,
-          fullName: o.fullName,
-          status: o.status,
-          supplier: o.supplierProfile?.displayName ?? null,
-          dailyRateMinor: o.rates[0]?.dailyRateMinor ?? null,
-          currencyCode: o.rates[0]?.currencyCode ?? "NGN",
-          competencies: o.competencies.map((c) => ({ code: c.class.code, name: c.class.name })),
-          serviceAreas: o.serviceAreas.map((s) => ({ code: s.serviceArea.code, name: s.serviceArea.name })),
-        })),
+        items: page.items.map((o) => operatorCard(o)),
         nextCursor: page.nextCursor,
       }),
     );
   });
+
+  /**
+   * The full customer-safe operator profile (§5.2). Returns headline, summary,
+   * competencies, experience, verification signals and reviews — but never the
+   * operator's phone number, identity documents or internal admin notes.
+   */
+  app.get<{ Params: { id: string } }>(
+    "/v1/directory/operators/:id",
+    { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } },
+    async (request, reply) => {
+      const operator = await app.prisma.operatorProfile.findFirst({
+        where: {
+          id: request.params.id,
+          status: "VERIFIED",
+          isPublic: true,
+          // Match the list: an operator whose credential has lapsed is not
+          // selectable, so the detail view is withheld for the same reason.
+          credentials: { none: { expiresAt: { lt: new Date() } } },
+          OR: [{ supplierProfileId: null }, { supplierProfile: { status: "VERIFIED" } }],
+        },
+        include: {
+          ...operatorIncludes,
+          experiences: { orderBy: [{ startedAt: "desc" }, { createdAt: "desc" }] },
+          credentials: { orderBy: { createdAt: "desc" } },
+          reviews: { orderBy: { createdAt: "desc" }, take: 50 },
+        },
+      });
+      if (!operator) throw notFound("Operator profile not found");
+
+      await app.track.event({
+        event: "operator_profile_viewed",
+        cityId: operator.primaryCityId,
+        properties: { operatorProfileId: operator.id },
+      });
+
+      return reply.send(jsonSafe(operatorProfile(operator)));
+    },
+  );
 
   app.get("/v1/directory/lowbeds", { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } }, async (request, reply) => {
     const query = parseOrThrow(lowbedQuery, request.query);

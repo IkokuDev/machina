@@ -99,6 +99,17 @@ export const updateOperatorSchema = z.object({
   dailyRateMinor: z.union([z.string(), z.number()]).transform((v) => BigInt(v)).optional(),
 });
 
+/**
+ * Platform-staff verification decision for an operator profile (UX correction
+ * §5.4, §6). `adminNotes` are compliance notes and are NEVER returned on the
+ * customer-safe profile view.
+ */
+export const verifyOperatorSchema = z.object({
+  decision: z.enum(["VERIFIED", "REJECTED", "SUSPENDED"]),
+  reason: z.string().max(500).optional(),
+  adminNotes: z.string().max(2000).optional(),
+});
+
 export const createLowbedSchema = z.object({
   supplierProfileId: z.string().min(1),
   plateNumber: z.string().min(3).max(20),

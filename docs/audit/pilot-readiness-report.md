@@ -17,14 +17,14 @@ later regression can be compared against a fixed reference.
 | Item | Value |
 | --- | --- |
 | Branch | `main` |
-| HEAD | `1d5aa837953eb8d0ffbc9a5a652a8376db13b125` — "feat: add flags, geospatial, check-in, pilot tooling" |
-| Working tree | **not clean** — see §5 (uncommitted Workstream L + P0 hardening) |
+| HEAD | `a42891bc42c36e2fb5c338341c499303a1c6bfd7` — "feat(api, db): add pagination, caching, and indexes" |
+| Working tree | **not clean** — see §5 (uncommitted P0 hardening, Workstream L, and the UX-correction workstream) |
 | Node | `v26.13.1` (engine ≥ 22) |
 | pnpm | `12.21.0` |
-| Migrations | **12** (`20261130164921_init` … `20261202050000_add_cursor_pagination_indexes`) |
+| Migrations | **13** (`20261130164921_init` … `20261202104158_operator_professional_profiles`) |
 | Backend route modules | **19** (registered in `apps/api/src/app.ts`) |
-| Web routes | **16** custom (`/`, `/book`, `/checkin`, `/confirm/[token]`, `/dashboard`, `/directory`, `/login`, `/ops` + 7 `ops/*`, `/partners`) |
-| Ops runbooks | 18 under `docs/operations/` |
+| Web routes | **18** custom (`/`, `/book`, `/checkin`, `/confirm/[token]`, `/dashboard`, `/directory`, `/login`, `/operators/[id]`, `/ops` + 7 `ops/*`, `/partners`, `/signup`) |
+| Ops runbooks | 19 under `docs/operations/` |
 
 ## 2. Verification results (run 2026-12-02)
 
@@ -35,9 +35,13 @@ later regression can be compared against a fixed reference.
 | `pnpm typecheck` | **4/4 packages pass** ✓ |
 | `pnpm typecheck:test` | **pass** ✓ (new gate — the 6 prior errors are fixed, §4) |
 | `pnpm --filter @abuja/api test:unit` | **92/92 pass** (12 suites) ✓ |
-| `pnpm --filter @abuja/api test:e2e` | **35/35 pass** (6 files, own embedded Postgres) ✓ |
-| `pnpm build` | API (tsup, incl. `dist/worker.js`) + web (Next.js, 17 routes) clean ✓ |
+| `pnpm --filter @abuja/api test:e2e` | **55/55 pass** (9 files, own embedded Postgres) ✓ |
+| `pnpm build` | API (tsup, incl. `dist/worker.js`) + web (Next.js, 19 routes) clean ✓ |
 | `pnpm smoke` (against live `tsx` dev API) | **5/5 probes pass** ✓ |
+
+Re-run 2026-12-02 (post UX-correction): `pnpm verify` exits **0** end-to-end.
+Test counts moved from 35→**55** e2e and hold at **92** unit after the two new
+suites in §9.
 
 Smoke detail: liveness `ok (appEnv=local)` · readiness `ready` (database, maps,
 notifications, payments, queue, storage, worker) · root `abuja-machinery-api` ·
@@ -79,6 +83,9 @@ pilot-to-scale work:
   `incident-response.md`, readiness checklist + matrix).
 - **Workstream L** (pagination, `lib/cache.ts`, 2 index migrations, load
   harness, `performance.md`).
+- **UX-correction workstream** (operator professional profiles migration
+  `20261202104158_operator_professional_profiles`, directory/onboarding/profile
+  changes, web sign-up + order-builder pages, and the two e2e suites in §9).
 
 Until these are committed, the baseline is **verified but not frozen**. Freezing
 requires a single commit (or series) so the pilot HEAD is reproducible. This is
@@ -131,3 +138,32 @@ P0 human decisions and pin the pilot environment profile to `production`.
 
 Ready for next stage: **yes for P0 decisions + provider sandbox validation; not
 yet for live money.**
+
+## 9. UX-correction workstream — regression suites (same date)
+
+The *UX and Product Correction* brief (sign-up, custom equipment order builder,
+professional operator profiles) added two self-contained e2e suites that lock
+the new experience **without touching the transaction engine** (the brief's
+"do not rebuild booking, payment, PDI, dispatch, or the ledger" constraint). See
+the read-only findings in [ux-audit.md](./ux-audit.md).
+
+| Suite | Tests | Locks |
+| --- | --- | --- |
+| [`operator-profiles.test.ts`](file:///home/Sarugami/Documents/ProjectX/apps/api/test/e2e/operator-profiles.test.ts) | 7 | §5/§6/§7 professional profile; verification-gated publication (Draft → Verified → Published); suspended and lapsed-credential operators withheld from the directory; §5.4 customer-safe projection (no phone, ID documents or admin notes); §5.1 rating floor (no rating until ≥ 3 completed jobs); §8 funnel events. |
+| [`order-builder.test.ts`](file:///home/Sarugami/Documents/ProjectX/apps/api/test/e2e/order-builder.test.ts) | 7 | §3 persistent five-step configurator and step state; owner-mandate operator rule; delivery-distance pinning (provider vs manual override); itemised final-price internal consistency; expired-quote immutability. |
+
+Writing these suites surfaced and drove fixes for two genuine defects:
+
+1. **Directory detail endpoint leaked lapsed-credential operators** — the list
+   withheld them but `GET /v1/directory/operators/:id` did not. Fixed in
+   [`directory/routes.ts`](file:///home/Sarugami/Documents/ProjectX/apps/api/src/modules/directory/routes.ts).
+2. **Builder rendered `undefined` for quote issues** — the web client typed
+   `QuoteView.issues` as `{ code, message }[]` while the API returns `string[]`.
+   Fixed in [`api.ts`](file:///home/Sarugami/Documents/ProjectX/apps/web/src/lib/api.ts)
+   and [`book/page.tsx`](file:///home/Sarugami/Documents/ProjectX/apps/web/src/app/book/page.tsx).
+
+The §8 analytics funnel is fully wired: server-side (`sign_up_completed`,
+`operator_profile_viewed`, `operator_credential_submitted`,
+`operator_profile_completed`, `operator_profile_published`, `booking_completed`)
+and client-side via the `/v1/analytics/events` allowlist. The full `pnpm verify`
+gate (§2) is green with both suites included.

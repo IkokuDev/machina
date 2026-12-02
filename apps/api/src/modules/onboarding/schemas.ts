@@ -26,6 +26,18 @@ export const supplierDocumentSchema = z.object({
   assetId: nullableId,
 });
 
+const availability = z.enum(["AVAILABLE", "BUSY", "UNAVAILABLE"]);
+
+/** Professional-profile fields shared by create & update (UX correction §5.1). */
+const operatorProfessionalFields = {
+  headline: z.string().max(120).nullable().optional(),
+  summary: z.string().max(1200).nullable().optional(),
+  photoAssetId: nullableId,
+  languages: z.array(z.string().min(1).max(60)).max(20).optional(),
+  yearsExperience: z.number().int().min(0).max(70).nullable().optional(),
+  availabilityStatus: availability.optional(),
+};
+
 export const onboardingOperatorSchema = z.object({
   fullName: z.string().min(2).max(120),
   phone: z.string().min(7).max(20).optional(),
@@ -34,6 +46,7 @@ export const onboardingOperatorSchema = z.object({
   dailyRateMinor: money.optional(),
   classCodes: z.array(z.string().min(1)).optional(),
   serviceAreaCodes: z.array(z.string().min(1)).optional(),
+  ...operatorProfessionalFields,
 });
 
 export const updateOnboardingOperatorSchema = z.object({
@@ -42,6 +55,21 @@ export const updateOnboardingOperatorSchema = z.object({
   dailyRateMinor: money.optional(),
   classCodes: z.array(z.string().min(1)).optional(),
   serviceAreaCodes: z.array(z.string().min(1)).optional(),
+  ...operatorProfessionalFields,
+});
+
+/**
+ * A structured work-history entry (UX correction §5.1). `verified` is
+ * deliberately NOT accepted from the operator — only platform staff can mark an
+ * experience entry as verified.
+ */
+export const operatorExperienceSchema = z.object({
+  projectType: z.string().min(2).max(120),
+  role: z.string().min(2).max(120),
+  startedAt: z.coerce.date().nullable().optional(),
+  endedAt: z.coerce.date().nullable().optional(),
+  machineClasses: z.array(z.string().min(1).max(60)).max(20).optional(),
+  description: z.string().max(1200).nullable().optional(),
 });
 
 export const operatorCredentialSchema = z.object({

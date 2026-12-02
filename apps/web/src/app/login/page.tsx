@@ -5,8 +5,16 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { api, ApiError, getAccessToken, setTokens } from "@/lib/api";
 
+/** Only honour same-site relative paths as a post-auth destination. */
+function safeNext(value: string | null): string | null {
+  if (!value) return null;
+  if (!value.startsWith("/") || value.startsWith("//")) return null;
+  return value;
+}
+
 export default function LoginPage() {
   const router = useRouter();
+  const [next, setNext] = useState<string | null>(null);
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
   const [stage, setStage] = useState<"phone" | "code">("phone");
@@ -15,8 +23,12 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (getAccessToken()) router.replace("/dashboard");
+    const destination = safeNext(new URLSearchParams(window.location.search).get("next"));
+    setNext(destination);
+    if (getAccessToken()) router.replace(destination ?? "/dashboard");
   }, [router]);
+
+  const signupHref = next ? `/signup?next=${encodeURIComponent(next)}` : "/signup";
 
   async function handleRequestOtp() {
     setError(null);
@@ -38,7 +50,7 @@ export default function LoginPage() {
     try {
       const res = await api.verifyOtp(phone.trim(), code.trim());
       setTokens(res.tokens);
-      router.replace("/dashboard");
+      router.replace(next ?? "/dashboard");
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Could not verify the code");
     } finally {
@@ -92,6 +104,15 @@ export default function LoginPage() {
 
         {error ? <div className="error">{error}</div> : null}
         <p className="hint">Seeded demo numbers: +2348000000001 (admin), +2348000000002 (contractor), +2348000000003 (supplier).</p>
+      </div>
+
+      <div className="card">
+        <h2>New here?</h2>
+        <p className="muted">
+          This page signs you in. If you don&apos;t have an account yet, create one — you can build an
+          equipment package, list machines as a supplier, or join as an operator.
+        </p>
+        <Link href={signupHref} className="btn">Create an account</Link>
       </div>
 
       <p className="hint" style={{ marginTop: 18 }}>

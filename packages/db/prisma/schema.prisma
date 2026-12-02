@@ -545,17 +545,86 @@ model OperatorProfile {
   createdAt              DateTime           @default(now())
   updatedAt              DateTime           @updatedAt
 
+  // Professional profile (UX correction §5). All fields are optional so an
+  // existing operator can be extended in place without a backfill.
+  headline               String?
+  summary                String?
+  photoAssetId           String?
+  languages              String[]              @default([])
+  yearsExperience        Int?
+  availabilityStatus     OperatorAvailability  @default(AVAILABLE)
+  /// Customer-facing publication switch. A profile must also be VERIFIED.
+  isPublic               Boolean               @default(false)
+  /// Customer-safe reliability signals, updated when work completes.
+  completedJobs          Int                   @default(0)
+  ratingSum              Int                   @default(0)
+  ratingCount            Int                   @default(0)
+  onTimeArrivals         Int                   @default(0)
+  responseMinutes        Int?
+  lastActiveAt           DateTime?
+  verifiedAt             DateTime?
+  /// Admin-only verification notes. NEVER returned on a customer-safe view.
+  adminNotes             String?
+
   supplierProfile SupplierProfile?        @relation(fields: [supplierProfileId], references: [id])
+  photoAsset      Asset?                  @relation("OperatorPhoto", fields: [photoAssetId], references: [id])
   credentials     OperatorCredential[]
   serviceAreas    OperatorServiceArea[]
   competencies    OperatorMachineClass[]
   rates           OperatorRate[]
+  experiences     OperatorExperience[]
+  reviews         OperatorReview[]
   holds           AvailabilityHold[]
   bookings        Booking[]
 
   @@index([status])
   @@index([primaryCityId, status])
   @@map("operator_profile")
+}
+
+/// Availability as the marketplace sees it. Distinct from verification status,
+/// which is about credentials and identity.
+enum OperatorAvailability {
+  AVAILABLE
+  BUSY
+  UNAVAILABLE
+}
+
+/// A structured work-history entry. Sensitive employer detail stays optional so
+/// an operator can describe the work without disclosing a current client.
+model OperatorExperience {
+  id                String    @id @default(cuid())
+  operatorProfileId String
+  projectType       String
+  role              String
+  startedAt         DateTime?
+  endedAt           DateTime?
+  machineClasses    String[]  @default([])
+  description       String?
+  verified          Boolean   @default(false)
+  createdAt         DateTime  @default(now())
+
+  operatorProfile OperatorProfile @relation(fields: [operatorProfileId], references: [id])
+
+  @@index([operatorProfileId])
+  @@map("operator_experience")
+}
+
+/// A customer review tied to a completed booking — one review per booking.
+model OperatorReview {
+  id                String   @id @default(cuid())
+  operatorProfileId String
+  bookingId         String   @unique
+  customerUserId    String
+  rating            Int
+  comment           String?
+  createdAt         DateTime @default(now())
+
+  operatorProfile OperatorProfile @relation(fields: [operatorProfileId], references: [id])
+  booking         Booking         @relation(fields: [bookingId], references: [id])
+
+  @@index([operatorProfileId, createdAt])
+  @@map("operator_review")
 }
 
 model OperatorCredential {
@@ -900,6 +969,7 @@ model Asset {
   machinePhotos        MachinePhoto[]
   complianceDocuments  ComplianceDocument[]
   operatorCredentials  OperatorCredential[]
+  operatorPhotos       OperatorProfile[]   @relation("OperatorPhoto")
 
   @@index([scanStatus])
   @@index([deletedAt])
@@ -1106,6 +1176,7 @@ model Booking {
   invoices        Invoice[]
   debriefs        PilotDebrief[]
   interventions   PilotIntervention[]
+  review          OperatorReview?
 
   @@index([customerUserId, status])
   @@index([machineId, startAt, endAt])

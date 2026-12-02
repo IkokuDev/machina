@@ -20,6 +20,7 @@ import {
   updateLowbedSchema,
   updateMachineSchema,
   updateOperatorSchema,
+  verifyOperatorSchema,
   verifySupplierSchema,
 } from "./schemas.js";
 
@@ -550,6 +551,44 @@ export async function supplyRoutes(app: FastifyInstance) {
           },
         });
       }
+      return reply.send(jsonSafe(updated));
+    },
+  );
+
+  /**
+   * Platform-staff verification decision on an operator profile (UX correction
+   * §5.4, §6). Sets the verification timestamp and records admin-only notes.
+   * The customer-safe directory view only ever exposes VERIFIED, published
+   * operators, and never returns `adminNotes`.
+   */
+  app.post(
+    "/v1/supply/operators/:id/verify",
+    { preHandler: app.requirePermission("supplier:verify") },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const input = parseOrThrow(verifyOperatorSchema, request.body);
+      const operator = await app.prisma.operatorProfile.findUnique({ where: { id } });
+      if (!operator) throw notFound("Operator not found");
+
+      const updated = await app.prisma.operatorProfile.update({
+        where: { id },
+        data: {
+          status: input.decision,
+          verifiedAt: input.decision === "VERIFIED" ? new Date() : operator.verifiedAt,
+          adminNotes: input.adminNotes ?? operator.adminNotes,
+        },
+      });
+
+      await app.audit.record({
+        actorUserId: request.auth!.userId,
+        action: "operator.verification_decided",
+        entityType: "OperatorProfile",
+        entityId: id,
+        before: { status: operator.status },
+        after: { status: updated.status },
+        reason: input.reason,
+      });
+
       return reply.send(jsonSafe(updated));
     },
   );

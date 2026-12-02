@@ -606,7 +606,17 @@ async function seedOperatorsLowbedsAndTechnicians(
   // Owner-mandated operator locked to the supplier's CAT 320 (brief §3).
   const operator = await prisma.operatorProfile.upsert({
     where: { id: "operator_demo_cat320" },
-    update: { status: "VERIFIED", ownerLockedBySupplierId: supplierProfileId },
+    update: {
+      status: "VERIFIED",
+      ownerLockedBySupplierId: supplierProfileId,
+      isPublic: true,
+      headline: "Excavator operator · 20T class",
+      summary:
+        "Owner-mandated operator for the CAT 320 excavator. Fifteen years on Abuja earthworks and civil projects.",
+      yearsExperience: 15,
+      languages: ["English", "Hausa"],
+      verifiedAt: new Date(),
+    },
     create: {
       id: "operator_demo_cat320",
       supplierProfileId,
@@ -614,6 +624,14 @@ async function seedOperatorsLowbedsAndTechnicians(
       fullName: "Musa Ibrahim",
       phoneE164: "+2348000000010",
       status: "VERIFIED",
+      isPublic: true,
+      headline: "Excavator operator · 20T class",
+      summary:
+        "Owner-mandated operator for the CAT 320 excavator. Fifteen years on Abuja earthworks and civil projects.",
+      yearsExperience: 15,
+      languages: ["English", "Hausa"],
+      availabilityStatus: "AVAILABLE",
+      verifiedAt: new Date(),
       primaryCityId: cityId,
     },
   });

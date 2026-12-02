@@ -91,6 +91,21 @@ export default function PartnersPage() {
     serviceAreaCodes: [] as string[],
   });
   const [credentialForm, setCredentialForm] = useState({ credentialType: "", number: "" });
+  const [profileForm, setProfileForm] = useState({
+    headline: "",
+    summary: "",
+    yearsExperience: "",
+    languages: "",
+    availabilityStatus: "AVAILABLE",
+  });
+  const [experienceForm, setExperienceForm] = useState({
+    projectType: "",
+    role: "",
+    startedAt: "",
+    endedAt: "",
+    machineClasses: "",
+    description: "",
+  });
   const [lowbedForm, setLowbedForm] = useState({ plateNumber: "", payloadTons: "", baseNaira: "", perTonNaira: "" });
 
   const refresh = useCallback(async () => {
@@ -167,6 +182,20 @@ export default function PartnersPage() {
     const seen = new Set(own.map((o) => o.id));
     return [...own, ...dir.filter((d) => !seen.has(d.id))];
   }, [overview, directoryLowbeds]);
+
+  // Hydrate the professional-profile editor once the operator loads. Keyed on
+  // the id so a list refresh does not clobber the operator's unsaved edits.
+  useEffect(() => {
+    if (!operator) return;
+    setProfileForm({
+      headline: operator.headline ?? "",
+      summary: operator.summary ?? "",
+      yearsExperience: operator.yearsExperience !== null ? String(operator.yearsExperience) : "",
+      languages: (operator.languages ?? []).join(", "),
+      availabilityStatus: operator.availabilityStatus ?? "AVAILABLE",
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [operator?.id]);
 
   async function run<T>(fn: () => Promise<T>, successMessage?: string): Promise<T | undefined> {
     setError(null);
@@ -311,6 +340,76 @@ export default function PartnersPage() {
       await api.submitOperatorProfile(operator.id);
       await refresh();
     }, "Operator submitted for verification.");
+  }
+
+  // --- Operator professional profile (UX correction §6) --------------------
+
+  function splitList(value: string): string[] {
+    return value.split(",").map((s) => s.trim()).filter(Boolean);
+  }
+
+  async function saveProfessionalProfile() {
+    if (!operator) return;
+    await run(async () => {
+      await api.updateOperatorProfile(operator.id, {
+        headline: profileForm.headline.trim() || null,
+        summary: profileForm.summary.trim() || null,
+        yearsExperience: profileForm.yearsExperience ? Number(profileForm.yearsExperience) : null,
+        languages: splitList(profileForm.languages),
+        availabilityStatus: profileForm.availabilityStatus,
+      });
+      await refresh();
+    }, "Professional profile saved.");
+  }
+
+  async function uploadOperatorPhoto(file: File) {
+    if (!operator) return;
+    await run(async () => {
+      const dataBase64 = await readFileAsBase64(file);
+      const asset = await api.uploadAsset({
+        kind: "PHOTO",
+        fileName: file.name,
+        mimeType: file.type || "image/jpeg",
+        dataBase64,
+      });
+      await api.updateOperatorProfile(operator.id, { photoAssetId: asset.id });
+      await refresh();
+    }, "Profile photo updated.");
+  }
+
+  async function addExperience() {
+    if (!operator) return;
+    await run(async () => {
+      if (experienceForm.projectType.trim().length < 2) throw new ApiError("VALIDATION", "Enter the project type", 400);
+      if (experienceForm.role.trim().length < 2) throw new ApiError("VALIDATION", "Enter your role", 400);
+      await api.addOperatorExperience(operator.id, {
+        projectType: experienceForm.projectType.trim(),
+        role: experienceForm.role.trim(),
+        startedAt: experienceForm.startedAt ? new Date(experienceForm.startedAt).toISOString() : null,
+        endedAt: experienceForm.endedAt ? new Date(experienceForm.endedAt).toISOString() : null,
+        machineClasses: splitList(experienceForm.machineClasses),
+        description: experienceForm.description.trim() || null,
+      });
+      setExperienceForm({ projectType: "", role: "", startedAt: "", endedAt: "", machineClasses: "", description: "" });
+      await refresh();
+    }, "Experience added.");
+  }
+
+  async function removeExperience(experienceId: string) {
+    if (!operator) return;
+    await run(async () => {
+      await api.deleteOperatorExperience(operator.id, experienceId);
+      await refresh();
+    });
+  }
+
+  async function toggleOperatorPublish() {
+    if (!operator) return;
+    await run(async () => {
+      if (operator.isPublic) await api.unpublishOperatorProfile(operator.id);
+      else await api.publishOperatorProfile(operator.id);
+      await refresh();
+    }, operator.isPublic ? "Profile hidden from the directory." : "Profile published to the directory.");
   }
 
   // --- Lowbed actions ------------------------------------------------------
@@ -809,6 +908,208 @@ export default function PartnersPage() {
                     ) : (
                       <p className="hint">Submitted — the compliance team will verify your KYC.</p>
                     )}
+                  </div>
+
+                  <div className="card">
+                    <h2>Professional profile</h2>
+                    <p className="muted">
+                      This is what customers see when they compare operators. Complete it, then submit for
+                      verification; once verified you can publish it to the directory.
+                    </p>
+
+                    <div className="field-row">
+                      <div>
+                        <label>Profile status</label>
+                        <div>
+                          <span className={`status ${operator.status}`}>{operator.status.replace(/_/g, " ")}</span>{" "}
+                          {operator.isPublic ? (
+                            <span className="badge-verified">✓ Published</span>
+                          ) : (
+                            <span className="badge-status">Not published</span>
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        <label htmlFor="op-availability">Availability</label>
+                        <select
+                          id="op-availability"
+                          value={profileForm.availabilityStatus}
+                          onChange={(e) => setProfileForm({ ...profileForm, availabilityStatus: e.target.value })}
+                        >
+                          <option value="AVAILABLE">Available</option>
+                          <option value="BUSY">Busy</option>
+                          <option value="UNAVAILABLE">Unavailable</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="op-head" style={{ marginTop: 14 }}>
+                      <div className="avatar">
+                        {operator.photoAssetId ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={assetUrl(`/v1/assets/${operator.photoAssetId}/content`)} alt="" />
+                        ) : (
+                          <span>{operator.fullName.slice(0, 2).toUpperCase()}</span>
+                        )}
+                      </div>
+                      <div style={{ flex: 1 }}>
+                        <label htmlFor="op-photo">Profile photo</label>
+                        <input
+                          id="op-photo"
+                          type="file"
+                          accept="image/*"
+                          disabled={busy}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) void uploadOperatorPhoto(file);
+                            e.target.value = "";
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <label htmlFor="op-headline">Professional headline</label>
+                    <input
+                      id="op-headline"
+                      value={profileForm.headline}
+                      onChange={(e) => setProfileForm({ ...profileForm, headline: e.target.value })}
+                      placeholder="e.g. 15 years on 20–30t excavators"
+                    />
+
+                    <div className="field-row">
+                      <div>
+                        <label htmlFor="op-years">Years of experience</label>
+                        <input
+                          id="op-years"
+                          type="number"
+                          min="0"
+                          value={profileForm.yearsExperience}
+                          onChange={(e) => setProfileForm({ ...profileForm, yearsExperience: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="op-langs">Languages (comma separated)</label>
+                        <input
+                          id="op-langs"
+                          value={profileForm.languages}
+                          onChange={(e) => setProfileForm({ ...profileForm, languages: e.target.value })}
+                          placeholder="English, Hausa"
+                        />
+                      </div>
+                    </div>
+
+                    <label htmlFor="op-summary">Professional summary</label>
+                    <textarea
+                      id="op-summary"
+                      rows={4}
+                      value={profileForm.summary}
+                      onChange={(e) => setProfileForm({ ...profileForm, summary: e.target.value })}
+                      placeholder="Describe your experience, terrain and work-type strengths."
+                    />
+
+                    <button onClick={saveProfessionalProfile} disabled={busy}>
+                      {busy ? "Working…" : "Save professional profile"}
+                    </button>
+                  </div>
+
+                  <div className="card">
+                    <h2>Work history</h2>
+                    {operator.experiences.length === 0 ? (
+                      <p className="muted">No experience entries yet.</p>
+                    ) : (
+                      operator.experiences.map((xp) => (
+                        <div className="item" key={xp.id}>
+                          <div className="item-head">
+                            <div>
+                              <strong>{xp.role}</strong>
+                              <div className="muted">{xp.projectType}</div>
+                            </div>
+                            <button className="ghost" onClick={() => removeExperience(xp.id)} disabled={busy}>
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+
+                    <div className="field-row">
+                      <div>
+                        <label htmlFor="xp-type">Project type</label>
+                        <input
+                          id="xp-type"
+                          value={experienceForm.projectType}
+                          onChange={(e) => setExperienceForm({ ...experienceForm, projectType: e.target.value })}
+                          placeholder="e.g. Road construction"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="xp-role">Role</label>
+                        <input
+                          id="xp-role"
+                          value={experienceForm.role}
+                          onChange={(e) => setExperienceForm({ ...experienceForm, role: e.target.value })}
+                          placeholder="e.g. Lead operator"
+                        />
+                      </div>
+                    </div>
+                    <div className="field-row">
+                      <div>
+                        <label htmlFor="xp-start">Started</label>
+                        <input
+                          id="xp-start"
+                          type="date"
+                          value={experienceForm.startedAt}
+                          onChange={(e) => setExperienceForm({ ...experienceForm, startedAt: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="xp-end">Ended</label>
+                        <input
+                          id="xp-end"
+                          type="date"
+                          value={experienceForm.endedAt}
+                          onChange={(e) => setExperienceForm({ ...experienceForm, endedAt: e.target.value })}
+                        />
+                      </div>
+                    </div>
+                    <label htmlFor="xp-classes">Machine classes (comma separated)</label>
+                    <input
+                      id="xp-classes"
+                      value={experienceForm.machineClasses}
+                      onChange={(e) => setExperienceForm({ ...experienceForm, machineClasses: e.target.value })}
+                      placeholder="EXCAVATOR_20T, DOZER_D6"
+                    />
+                    <label htmlFor="xp-desc">Description</label>
+                    <textarea
+                      id="xp-desc"
+                      rows={3}
+                      value={experienceForm.description}
+                      onChange={(e) => setExperienceForm({ ...experienceForm, description: e.target.value })}
+                    />
+                    <button onClick={addExperience} disabled={busy}>
+                      {busy ? "Working…" : "Add experience"}
+                    </button>
+                  </div>
+
+                  <div className="card">
+                    <h2>Directory visibility</h2>
+                    <p className="muted">
+                      Your profile must be verified before it can be published. Publishing makes you selectable in the
+                      customer order builder.
+                    </p>
+                    <button
+                      onClick={toggleOperatorPublish}
+                      disabled={busy || (!operator.isPublic && operator.status !== "VERIFIED")}
+                    >
+                      {operator.isPublic
+                        ? "Unpublish from directory"
+                        : operator.status === "VERIFIED"
+                          ? "Publish to directory"
+                          : "Verify before publishing"}
+                    </button>
+                    {operator.isPublic ? (
+                      <p className="hint">Published — customers can view and select your profile.</p>
+                    ) : null}
                   </div>
                 </>
               )}

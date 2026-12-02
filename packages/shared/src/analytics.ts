@@ -26,6 +26,24 @@ export const ANALYTICS_EVENTS = [
   "pilot_config_changed",
   "pilot_intervention_logged",
   "pilot_debrief_recorded",
+  // Sign-up / account entry and the custom order-builder funnel (UX correction).
+  "sign_up_viewed",
+  "sign_up_completed",
+  "sign_up_abandoned",
+  "order_builder_started",
+  "builder_step_completed",
+  "draft_resumed_after_auth",
+  "machine_selected",
+  "operator_profile_viewed",
+  "operator_selected",
+  "operator_comparison_used",
+  "pdi_selected",
+  "delivery_selected",
+  "final_price_viewed",
+  "quote_requested",
+  "operator_profile_completed",
+  "operator_credential_submitted",
+  "operator_profile_published",
 ] as const;
 
 export type AnalyticsEvent = (typeof ANALYTICS_EVENTS)[number];
