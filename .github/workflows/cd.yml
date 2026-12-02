@@ -1,0 +1,200 @@
+name: CD
+
+# Continuous delivery (Workstream G / §6).
+#
+# Runs only for a revision that has already passed CI on `main`: it builds the
+# container images, pushes them to GHCR, rolls them out to staging, smoke-tests
+# staging, and then — only after a human approves the `production` environment —
+# promotes the *same* image tag to production. Migrations run forwards with
+# `migrate:deploy` against the target database before the rollout.
+#
+# One-time setup (documented in docs/operations/ci-cd.md):
+#   * Environments `staging` and `production`; `production` has required reviewers
+#     — that protection rule is the human approval gate.
+#   * Secrets: STAGING_DATABASE_URL, STAGING_HOST, STAGING_USER, STAGING_SSH_KEY
+#     and the matching PRODUCTION_* set.
+#   * Variables: STAGING_BASE_URL, PRODUCTION_BASE_URL, NEXT_PUBLIC_API_URL,
+#     DEPLOY_DIR (on the host).
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# Never cancel a rollout half-way; let it finish.
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build-and-push:
+    name: build & push images
+    # Only for a green CI run (or an explicit manual dispatch).
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      sha: ${{ steps.meta.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Compute image tag
+        id: meta
+        run: |
+          sha="$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=${sha:0:12}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & push API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/api/Dockerfile
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ github.repository }}/api:${{ steps.meta.outputs.tag }}
+            ${{ env.REGISTRY }}/${{ github.repository }}/api:staging
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build & push web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          push: true
+          build-args: |
+            NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ github.repository }}/web:${{ steps.meta.outputs.tag }}
+            ${{ env.REGISTRY }}/${{ github.repository }}/web:staging
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Summary
+        run: |
+          echo "### Images pushed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- \`${{ env.REGISTRY }}/${{ github.repository }}/api:${{ steps.meta.outputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- \`${{ env.REGISTRY }}/${{ github.repository }}/web:${{ steps.meta.outputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- commit \`${{ steps.meta.outputs.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-staging:
+    name: deploy → staging
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: ${{ vars.STAGING_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Forward-only, before the new containers take traffic.
+      - name: Apply database migrations
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+        run: pnpm --filter @abuja/db migrate:deploy
+
+      - name: Roll out containers
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.STAGING_HOST }}
+          username: ${{ secrets.STAGING_USER }}
+          key: ${{ secrets.STAGING_SSH_KEY }}
+          script: |
+            set -e
+            cd "${{ vars.DEPLOY_DIR || '/opt/abuja' }}"
+            export REGISTRY="${{ env.REGISTRY }}/${{ github.repository }}"
+            export IMAGE_TAG="${{ needs.build-and-push.outputs.tag }}"
+            docker compose pull
+            docker compose up -d --remove-orphans
+            docker image prune -f
+
+      - name: Smoke test staging
+        env:
+          SMOKE_BASE_URL: ${{ vars.STAGING_BASE_URL }}
+        run: pnpm smoke
+
+  deploy-production:
+    name: deploy → production (approval required)
+    needs: [build-and-push, deploy-staging]
+    runs-on: ubuntu-latest
+    # The `production` environment carries required reviewers, so this job halts
+    # for a human approval before anything is rolled out. Same image tag as
+    # staging — the artefact is promoted, not rebuilt.
+    environment:
+      name: production
+      url: ${{ vars.PRODUCTION_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Apply database migrations
+        env:
+          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+        run: pnpm --filter @abuja/db migrate:deploy
+
+      - name: Roll out containers
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.PRODUCTION_HOST }}
+          username: ${{ secrets.PRODUCTION_USER }}
+          key: ${{ secrets.PRODUCTION_SSH_KEY }}
+          script: |
+            set -e
+            cd "${{ vars.DEPLOY_DIR || '/opt/abuja' }}"
+            export REGISTRY="${{ env.REGISTRY }}/${{ github.repository }}"
+            export IMAGE_TAG="${{ needs.build-and-push.outputs.tag }}"
+            docker compose pull
+            docker compose up -d --remove-orphans
+            docker image prune -f
+
+      - name: Smoke test production
+        env:
+          SMOKE_BASE_URL: ${{ vars.PRODUCTION_BASE_URL }}
+        run: pnpm smoke

@@ -23,6 +23,24 @@ pnpm typecheck    # all packages
 pnpm test         # unit + e2e
 ```
 
+Container images (Workstream G / §6):
+
+```bash
+docker build -f apps/api/Dockerfile -t abuja-api .
+docker build -f apps/web/Dockerfile \
+  --build-arg NEXT_PUBLIC_API_URL=https://api.example.com -t abuja-web .
+```
+
+Each image is built on a `pnpm deploy --prod` bundle, so the runtime carries the
+compiled `dist/` (or `.next/`) and production `node_modules` only. The API image
+also contains `dist/worker.js`, so a dedicated worker is
+`command: ["node", "dist/worker.js"]` on the same image.
+
+> **Prisma in the image.** The generated client is CommonJS and is kept *external*
+> to the ESM bundle (`apps/api/tsup.config.ts`). The Dockerfile therefore copies
+> the generated `.prisma` directory into the deployed store entry; without it the
+> container throws `@prisma/client did not initialize yet` at boot.
+
 ## 3. Database migrations
 
 | Action | Command |
@@ -36,13 +54,19 @@ reset data. Deployments use `migrate:deploy` against a snapshot taken first.
 
 ## 4. Release procedure
 
+Automated by [.github/workflows/cd.yml](file:///home/Sarugami/Documents/ProjectX/.github/workflows/cd.yml)
+(Workstream G / §6): after CI passes on `main`, images are built and pushed, staging
+is rolled out and smoke-tested automatically, and production **waits for a human
+approval** on the `production` GitHub environment. The steps below are the same
+sequence run by hand.
+
 1. Take a database snapshot (see `backup-and-restore.md`).
 2. Deploy to **staging**; run `migrate:deploy`; run smoke checks:
    - `GET /health` → `status: ok`
    - `GET /health/ready` → all components `up` (mock/console shows `degraded` only in non-prod)
    - OTP login round-trip.
 3. Run the e2e suite against staging.
-4. Promote the same artefact to **production** behind a feature flag where the
+4. Promote the **same image tag** to **production** behind a feature flag where the
    change is risky.
 5. Watch `/health/ready`, error logs and (Workstream H) alerts for 30 minutes.
 6. If unhealthy, **roll back**: redeploy the previous artefact; the database

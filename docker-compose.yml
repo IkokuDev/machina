@@ -1,0 +1,48 @@
+# ---------------------------------------------------------------------------
+# Pilot host compose file (Workstream G / §6)
+#
+# Runs the two stateless services built by `.github/workflows/cd.yml` against a
+# *managed* PostgreSQL and an S3-compatible bucket. The database is deliberately
+# NOT containerised here: the pilot uses a managed instance so that backups,
+# failover and point-in-time recovery are not run on the pilot host.
+#
+# Configuration comes from a `.env` file beside this file (the deployment
+# environment, never the committed template). Image tags are supplied by the CD
+# workflow:
+#
+#   export REGISTRY=ghcr.io/<owner>/<repo>
+#   export IMAGE_TAG=<git-sha>
+#   docker compose pull && docker compose up -d --remove-orphans
+# ---------------------------------------------------------------------------
+services:
+  api:
+    image: ${REGISTRY:?set REGISTRY}/api:${IMAGE_TAG:?set IMAGE_TAG}
+    env_file: [.env]
+    environment:
+      NODE_ENV: production
+      API_PORT: "4000"
+      # The dedicated `worker` service runs the queue, so the API does not.
+      JOBS_WORKER_ENABLED: "false"
+    ports:
+      - "4000:4000"
+    restart: unless-stopped
+
+  # Durable job queue (payouts, digests, alerts) — scalable independently of the
+  # API because the queue is DB-backed, not in-process.
+  worker:
+    image: ${REGISTRY:?set REGISTRY}/api:${IMAGE_TAG:?set IMAGE_TAG}
+    command: ["node", "dist/worker.js"]
+    env_file: [.env]
+    environment:
+      NODE_ENV: production
+    restart: unless-stopped
+
+  web:
+    image: ${REGISTRY:?set REGISTRY}/web:${IMAGE_TAG:?set IMAGE_TAG}
+    env_file: [.env]
+    environment:
+      NODE_ENV: production
+      WEB_PORT: "3000"
+    ports:
+      - "3000:3000"
+    restart: unless-stopped

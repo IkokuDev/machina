@@ -1,0 +1,26 @@
+# Build context for the container images (Workstream G / §6).
+# Keep the context small and never bake secrets or local state into an image.
+
+# dependencies & build output are recreated inside the builder stage
+**/node_modules
+**/dist
+**/.next
+**/out
+**/*.tsbuildinfo
+
+# secrets — the template is allowed, a real env file never is
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# local state / noise
+**/.pgdata
+**/uploads
+**/*.log
+coverage
+.DS_Store
+
+# vcs & ci metadata
+.git
+.github
