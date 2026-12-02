@@ -113,6 +113,60 @@ export interface BookingSummary {
   createdAt: string;
 }
 
+// --- Pre-delivery inspection (technician workspace) -----------------------
+// The technician's own view of an inspection. The server decides who may read
+// each order (assigned technician, platform oversight, or the booking's own
+// customer); the client only renders what it was given.
+
+export interface PdiChecklistItemView {
+  id: string;
+  code: string;
+  label: string;
+  passed: boolean | null;
+  note: string | null;
+  assetId: string | null;
+  sortOrder: number;
+}
+
+export interface PdiOrderView {
+  id: string;
+  bookingId: string;
+  technicianProfileId: string | null;
+  status: string;
+  scheduledAt: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  summary: string | null;
+  waiverReason: string | null;
+  resultJson: unknown;
+  booking: {
+    id: string;
+    reference: string;
+    status: string;
+    startAt: string;
+    endAt: string;
+    siteAddress: string | null;
+    cityId: string | null;
+    pdiRequired: boolean;
+    machine: {
+      id: string;
+      title: string;
+      category: { code: string; name: string } | null;
+      class: { code: string; name: string } | null;
+    } | null;
+  };
+  checklist: PdiChecklistItemView[];
+}
+
+export interface PdiSubmitItemInput {
+  code: string;
+  label: string;
+  passed: boolean;
+  note?: string;
+  assetId?: string;
+}
+
+
 // --- Supply onboarding (operators, owners, lowbeds) ------------------------
 
 export interface KycRequirement {
@@ -441,6 +495,9 @@ export interface AdminFinance {
         amountMinor: string;
         currencyCode: string;
         createdAt: string;
+        releasable: boolean;
+        releaseBlockCode: string | null;
+        releaseBlockReason: string | null;
       }[];
     };
   };
@@ -826,6 +883,19 @@ export const api = {
       auth: true,
       body: {},
     }),
+
+  // --- Technician PDI workspace (pilot hardening, Parts 2 & 3) -------------
+  /** Inspections assigned to the signed-in technician (platform staff see the open queue). */
+  assignedPdi: () => request<{ items: PdiOrderView[] }>("/v1/pdi/assigned", { auth: true }),
+
+  getPdi: (id: string) => request<PdiOrderView>(`/v1/pdi/${id}`, { auth: true }),
+
+  /** Accept/start a scheduled inspection (SCHEDULED → IN_PROGRESS). Idempotent. */
+  acceptPdi: (id: string) =>
+    request<PdiOrderView>(`/v1/pdi/${id}/accept`, { method: "POST", auth: true, body: {} }),
+
+  submitPdi: (id: string, input: { summary?: string; items: PdiSubmitItemInput[] }) =>
+    request<PdiOrderView>(`/v1/pdi/${id}/submit`, { method: "POST", auth: true, body: input }),
 
   confirmParticipant: (bookingId: string, participantId: string, decision: "CONFIRM" | "DECLINE" = "CONFIRM") =>
     request<BookingView>(`/v1/bookings/${bookingId}/participants/${participantId}/confirm`, {

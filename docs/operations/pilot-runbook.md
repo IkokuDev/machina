@@ -96,6 +96,90 @@ mobilisation window as an intervention.
 second approver is required. Do not bypass the milestone gate — an unapproved
 release is a scorecard failure (`unapproved_releases`).
 
+## Technician pre-delivery inspection (PDI)
+
+The technician-facing inspection workflow, end to end. Every route needs an
+authenticated PDI technician; access is enforced on the server (an unassigned
+technician or a tenant is refused), not only in the UI.
+
+| Step | Route | Permission |
+| --- | --- | --- |
+| 1. Receive the assignment | SMS/WhatsApp message carrying `{WEB_PUBLIC_URL}/pdi/<orderId>` | — |
+| 2. Open the list of assigned inspections | `GET /v1/pdi/assigned` (web: **`/pdi`**) | `pdi:read` |
+| 3. Open one inspection (booking reference, machine, site, schedule, checklist) | `GET /v1/pdi/:id` (web: **`/pdi/<id>`**) | `pdi:read` |
+| 4. Accept / start the inspection | `POST /v1/pdi/:id/accept` | `pdi:submit` |
+| 5. Upload evidence | `POST /v1/assets` (`kind: PHOTO\|VIDEO\|DOCUMENT`, base64 payload) | `onboarding:self` |
+| 6. Submit the checklist (pass/fail) | `POST /v1/pdi/:id/submit` | `pdi:submit` |
+
+1. **Receiving and opening an assignment.** Payment on a booking that requires an
+   inspection auto-raises the `PDIOrder` (`SCHEDULED`) and notifies the assigned
+   technician with a link to **`/pdi/<orderId>`**. The link uses the configured
+   public web URL (`WEB_PUBLIC_URL`), never `localhost`, and requires a signed-in
+   technician — it carries only the order id, so it leaks no checklist or booking
+   data to an unauthenticated visitor. The technician signs in and lands on the
+   inspection.
+2. **Accepting and starting.** Opening the inspection shows a **Start inspection**
+   action. It moves the order `SCHEDULED → IN_PROGRESS`, stamps `startedAt`,
+   records the acting technician, and writes an append-only `pdi.started` audit
+   event. The action is idempotent: pressing it twice changes nothing and writes
+   no second event. A cancelled, refunded, expired, failed, passed or
+   already-completed inspection cannot be started (`409`,
+   `error.details.code = "PDI_NOT_ACCEPTABLE"` or `"PDI_BOOKING_CLOSED"`).
+3. **Completing and submitting.** The technician ticks each checklist item,
+   optionally adds a note, attaches evidence (a signed, expiring URL is minted
+   server-side), and submits. A single failed item fails the whole inspection
+   (`FAILED`); otherwise it is `PASSED`. Submission advances the booking:
+   `PDI_PENDING → DISPATCH_READY` on a pass, `PDI_PENDING → PDI_FAILED` on a fail.
+4. **When a PDI fails.** The booking enters `PDI_FAILED`, which **cannot reach
+   dispatch** and **cannot be force-overridden** to `DISPATCH_READY` — the gate
+   refuses it (`409`). Operations resolves it through one of the approved paths
+   only: **swap** the machine (`SWAP_REQUIRED`), **cancel**, **refund**, or a
+   formal **waiver**.
+5. **Supervised fallback (retained).** An authorised operator may still submit or
+   waive an inspection directly on the booking workspace, for cases where the
+   customer supplied their own report:
+   - Submit on the technician's behalf → `POST /v1/pdi/:id/submit` (a platform
+     user holding `pdi:submit`).
+   - Waive → `POST /v1/bookings/:id/pdi/waive` with a **mandatory reason**; the
+     approver identity and reason are recorded on the order and an append-only
+     `pdi.waived` audit event is written. A waiver is a recorded decision, never a
+     silent bypass.
+   Every fallback is recorded as an intervention (`kind =
+   "manual_pdi_fallback"`) so the scorecard story is complete.
+6. **A broken notification link.** If a technician reports the PDI link does not
+   open, first confirm they are signed in (the link is authenticated by design —
+   a logged-out visit is expected to bounce to login). If the order id in the URL
+   does not resolve, read the order id off the booking workspace and re-send the
+   `/pdi/<orderId>` link. Never paste a raw `localhost` or old-staging link into a
+   message. Correct the root cause by confirming `WEB_PUBLIC_URL` matches the
+   deployment's public web origin.
+
+## Responding to expiring and expired documents
+
+A durable sweep (`sweep.document_expiry`, every 6 hours) finds supplier
+compliance documents and operator credentials that are **expired** or expiring
+within **30 / 14 / 7 days**, writes one append-only `document.expiry_alerted`
+event per (document, window), and raises a `document_expiring` exception on the
+command centre (`/ops`). Alerts never contain the document number or contents.
+
+- **Daily:** open `/ops`, work the `document_expiring` rows. Each row names the
+  document and owner and links to `/ops/compliance`.
+- **Inside 30 days:** ask the supplier/operator for a renewal before the current
+  document lapses. Do not suspend a supplier automatically — the platform does not
+  do that; a human decides.
+- **Expired:** treat the supplier as non-compliant for new bookings until the
+  renewal is reviewed and approved. If the machine's supplier is no longer
+  acceptable, follow the manual approval checklist above; record the decision as
+  an intervention.
+- **No documents to warn about** is reported honestly (the sweep records a zero
+  summary); it is not an error.
+
+> Only `ComplianceDocument.expiresAt` and `OperatorCredential.expiresAt` are
+> first-class expiry fields today. Machine, lowbed and technician records carry no
+> dedicated expiry column; their documents are covered where they are modelled as
+> a compliance document or credential. Adding expiry fields to those records is a
+> deferred enhancement (see *Known gaps*).
+
 ## The scorecard
 
 `GET /v1/admin/pilot/scorecard` (or the console) measures the MVP acceptance
@@ -162,8 +246,18 @@ and emits `pilot_config_changed` / `pilot_debrief_recorded` /
 
 ## Configuration
 
-**No environment variables and no provider credentials.** The pilot controls are
-database rows; the scorecard and logs are derived from live rows.
+**No provider credentials.** The pilot controls are database rows; the scorecard
+and logs are derived from live rows. The document-expiry sweep reads three
+optional, non-secret environment variables (defaults shown):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DOCUMENT_EXPIRY_WARN_DAYS_30` | `30` | Outer "expiring soon" window (days) |
+| `DOCUMENT_EXPIRY_WARN_DAYS_14` | `14` | Middle window (days) |
+| `DOCUMENT_EXPIRY_WARN_DAYS_7` | `7` | Inner window (days) |
+
+See [.env.example](file:///home/Sarugami/Documents/ProjectX/.env.example) and
+[secrets-and-configuration.md](secrets-and-configuration.md).
 
 ## Verify
 
@@ -172,8 +266,8 @@ pnpm generate
 pnpm typecheck
 pnpm db:migrate        # applies 20261201210000_add_pilot_tooling
 pnpm db:seed           # arms the pilot (cap 5, verified suppliers, PDI > ₦500,000)
-pnpm --filter @abuja/api test:unit   # pilot.test.ts
-pnpm --filter @abuja/api test:e2e    # pilot-tooling.test.ts
+pnpm --filter @abuja/api test:unit   # pilot.test.ts, expiry.test.ts, payout-policy.test.ts, deep-links.test.ts
+pnpm --filter @abuja/api test:e2e    # pilot-tooling.test.ts, pdi-gate.test.ts, technician-pdi.test.ts, payout-release-guards.test.ts, document-expiry.test.ts
 pnpm build
 ```
 
@@ -186,13 +280,21 @@ delete the `pilot_config` row, which is equivalent to "controls off". Dropping
 `DebriefParty` enum) removes the feature entirely; the booking path degrades to a
 no-op because a missing config row disables every control.
 
+The technician PDI workflow, the payout-release guard and the document-expiry
+sweep are all additive and independently disableable — see the rollback note in
+[finance-hardening.md](finance-hardening.md) and
+[background-jobs.md](background-jobs.md). To silence the expiry sweep without a
+deploy, set the three `DOCUMENT_EXPIRY_WARN_DAYS_*` windows to `1` so only
+already-expired documents alert.
+
 ## Known gaps
 
-- Forced PDI only *flags* the requirement; raising the actual `PDIOrder` is still
-  a manual operations step on the booking workspace.
+- Machine, lowbed and technician records carry no first-class document-expiry
+  column, so only supplier compliance documents and operator credentials feed the
+  expiry sweep today.
 - The scorecard's auditability and unapproved-release figures are proxies
   (above); the hard financial controls live in Workstream F.
-- No scheduled digest — the scorecard is pull-based (open the console).
+- Object-storage retention purge and the scheduled digest remain deferred.
 
 ## Requires operator / legal / field validation
 

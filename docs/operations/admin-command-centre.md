@@ -40,6 +40,14 @@ Ranked critical → warning → info, then oldest-first.
 | `refund_pending` | warning | `refund:manage` | `/ops/finance` |
 | `supplier_pending` | warning | `supplier:verify` | `/ops/compliance` |
 | `document_pending` | warning | `supplier:verify` | `/ops/compliance` |
+| `document_expiring` | warning | `supplier:verify` | `/ops/compliance` |
+
+The `document_expiring` kind is derived on read from the same source the
+`document-expiry` sweep uses (`ComplianceDocument.expiresAt` and
+`OperatorCredential.expiresAt`), so the queue and the sweep always agree. Each row
+names the document and owner and carries only the warning window and expiry date —
+never the document number or contents. Warning windows default to 30/14/7 days
+(`DOCUMENT_EXPIRY_WARN_DAYS_30/14/7`).
 
 ## API surface
 

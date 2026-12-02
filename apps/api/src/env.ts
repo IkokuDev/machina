@@ -132,6 +132,14 @@ const envSchema = z.object({
   MAPBOX_ACCESS_TOKEN: z.string().optional(),
   GEO_ROAD_FACTOR: z.coerce.number().positive().default(1.3),
 
+  // Document-expiry alerting (pilot hardening, Part 5). The recurring sweep
+  // classifies every supplier compliance document and operator credential into
+  // these named warning windows (in days, plus "already expired"). Widen or
+  // narrow them per pilot without touching code.
+  DOCUMENT_EXPIRY_WARN_DAYS_30: z.coerce.number().int().positive().default(30),
+  DOCUMENT_EXPIRY_WARN_DAYS_14: z.coerce.number().int().positive().default(14),
+  DOCUMENT_EXPIRY_WARN_DAYS_7: z.coerce.number().int().positive().default(7),
+
   // Background jobs (Workstream B). Set JOBS_WORKER_ENABLED=false to run the
   // API without an embedded worker (e.g. when a dedicated worker process runs).
   JOBS_WORKER_ENABLED: z

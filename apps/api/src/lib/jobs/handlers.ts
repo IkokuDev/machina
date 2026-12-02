@@ -7,6 +7,7 @@ import { applyPaymentSuccess } from "../../modules/payments/service.js";
 import { reconciliationFindings } from "../../modules/reporting/service.js";
 import { pilotDigest } from "../../modules/pilot/service.js";
 import { evaluateAndDispatchAlerts } from "../../modules/observability/service.js";
+import { collectExpiringDocuments, type ExpiringDocument, type ExpiryWindow } from "../expiry.js";
 import type { JobContext, JobRegistry, JobResult } from "./types.js";
 import { enqueueJob } from "./queue.js";
 
@@ -303,6 +304,117 @@ async function evaluateAlerts({ app, log }: JobContext): Promise<JobResult> {
   return { critical, dispatched };
 }
 
+// --- Document expiry sweep -------------------------------------------------
+
+const EXPIRY_ALERT_ACTION = "document.expiry_alerted";
+const EXPIRY_DEDUPE_LOOKBACK_MS = 400 * 24 * HOUR;
+const EXPIRY_DEDUPE_MAX_ROWS = 5000;
+const EXPIRY_SWEEP_INTERVAL_MS = 6 * HOUR;
+
+/**
+ * Surface expiring and already-expired compliance paperwork to operations
+ * (pilot hardening, Part 5 #7/#8). Covers every document type that carries an
+ * expiry date in this schema — supplier compliance documents and operator
+ * credentials — and classifies each into a named warning window (30/14/7 days
+ * or already expired).
+ *
+ * Idempotent: an append-only audit event is written per (document, window) and
+ * a prior alert for the same pair suppresses a repeat, so a re-run on a
+ * reclaimed job, a second worker, or an hourly sweep never double-alerts. A
+ * document only re-alerts when it crosses into a tighter window. The payload
+ * carries no document contents, number or URL — just the code, the owning
+ * party's name and the expiry date — so it is safe on a shared ops screen.
+ */
+async function sweepDocumentExpiry({ app, log }: JobContext): Promise<JobResult> {
+  const now = new Date();
+  const windows = {
+    d30: env.DOCUMENT_EXPIRY_WARN_DAYS_30,
+    d14: env.DOCUMENT_EXPIRY_WARN_DAYS_14,
+    d7: env.DOCUMENT_EXPIRY_WARN_DAYS_7,
+  };
+  const expiring = await collectExpiringDocuments(app, now, windows);
+
+  // One alert per (document, window). A tight look-back over the alert history
+  // means a document only re-alerts when it crosses into a tighter window.
+  const priorAlerts = await app.prisma.auditEvent.findMany({
+    where: { action: EXPIRY_ALERT_ACTION, createdAt: { gte: new Date(now.getTime() - EXPIRY_DEDUPE_LOOKBACK_MS) } },
+    select: { entityType: true, entityId: true, afterJson: true },
+    take: EXPIRY_DEDUPE_MAX_ROWS,
+  });
+  const alreadyAlerted = new Set<string>();
+  for (const prior of priorAlerts) {
+    const window = (prior.afterJson as { window?: string } | null)?.window;
+    if (window) alreadyAlerted.add(`${prior.entityType}:${prior.entityId}:${window}`);
+  }
+
+  const byWindow: Record<ExpiryWindow, number> = { EXPIRED: 0, D7: 0, D14: 0, D30: 0 };
+  const fresh: ExpiringDocument[] = [];
+  for (const document of expiring) {
+    byWindow[document.window] = (byWindow[document.window] ?? 0) + 1;
+    const key = `${document.entityType}:${document.entityId}:${document.window}`;
+    if (alreadyAlerted.has(key)) continue;
+    alreadyAlerted.add(key);
+
+    await app.audit.record({
+      action: EXPIRY_ALERT_ACTION,
+      entityType: document.entityType,
+      entityId: document.entityId,
+      after: {
+        window: document.window,
+        docCode: document.docCode,
+        ownerName: document.ownerName,
+        expiresAt: document.expiresAt,
+      },
+      reason: "document expiry sweep",
+      sourceChannel: "SYSTEM",
+    });
+    fresh.push(document);
+  }
+
+  const summary = {
+    generatedAt: now.toISOString(),
+    windowsDays: windows,
+    total: expiring.length,
+    newAlerts: fresh.length,
+    byWindow,
+    documents: fresh.map((d) => ({
+      entityType: d.entityType,
+      entityId: d.entityId,
+      docCode: d.docCode,
+      ownerName: d.ownerName,
+      expiresAt: d.expiresAt.toISOString(),
+      window: d.window,
+    })),
+  };
+
+  await app.track.event({
+    event: "document_expiry_swept",
+    properties: { total: summary.total, expired: byWindow.EXPIRED, newAlerts: summary.newAlerts },
+  });
+
+  if (summary.newAlerts > 0) {
+    log.warn({ newAlerts: summary.newAlerts, byWindow }, "document expiry sweep raised alerts");
+  } else {
+    log.info({ total: summary.total, byWindow }, "document expiry sweep found nothing new");
+  }
+
+  if (env.ALERT_WEBHOOK_URL && fresh.length > 0) {
+    const body = JSON.stringify({ source: env.SERVICE_NAME, appEnv: env.APP_ENV, kind: "document_expiry", summary });
+    try {
+      const res = await fetch(env.ALERT_WEBHOOK_URL, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      });
+      if (!res.ok) log.error({ status: res.status }, "document expiry webhook responded with an error");
+    } catch (err) {
+      log.error({ err }, "failed to deliver document expiry webhook");
+    }
+  }
+
+  return summary;
+}
+
 // --- Registry --------------------------------------------------------------
 
 export const jobRegistry: JobRegistry = {
@@ -356,6 +468,12 @@ export const jobRegistry: JobRegistry = {
     label: "Generate the daily pilot scorecard digest",
     handler: digestPilotScorecard,
     recurring: { intervalMs: DIGEST_INTERVAL_MS },
+    defaultMaxAttempts: 3,
+  },
+  "sweep.document_expiry": {
+    label: "Alert on expiring and expired supplier / operator documents",
+    handler: sweepDocumentExpiry,
+    recurring: { intervalMs: EXPIRY_SWEEP_INTERVAL_MS },
     defaultMaxAttempts: 3,
   },
 };

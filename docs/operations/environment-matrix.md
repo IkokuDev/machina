@@ -28,6 +28,7 @@ missing configuration makes the process **exit(1)** before serving traffic.
 | `JOBS_WORKER_ENABLED` | `true` (in-process) | `true` or dedicated worker | dedicated worker process |
 | `FINANCE_APPROVAL_THRESHOLD_MINOR` | `50000000` (₦500k) | policy-tuned | policy-tuned |
 | `PAYMENT_AMOUNT_TOLERANCE_MINOR` | `0` | `0` | `0` (exact), raise only on provider advice |
+| `DOCUMENT_EXPIRY_WARN_DAYS_30/14/7` | `30`/`14`/`7` | policy-tuned | policy-tuned |
 | `METRICS_ENABLED` | `true` | `true` | `true` |
 | `METRICS_TOKEN` | unset (open `GET /metrics`) | set (scrape bearer) | set (scrape bearer) |
 | `ALERT_WEBHOOK_URL` | unset | on-call sink | on-call sink |

@@ -19,7 +19,10 @@ import {
   resolveDisputeSchema,
 } from "../bookings/schemas.js";
 import {
+  acceptPdi,
   completeMilestone,
+  getPdiOrderForActor,
+  listAssignedPdi,
   openDispute,
   operationsForBooking,
   recordCheckInFromSms,
@@ -78,6 +81,29 @@ export async function operationsRoutes(app: FastifyInstance) {
     const input = parseOrThrow(pdiRequestSchema, request.body ?? {});
     const order = await schedulePdi(app, request.auth!, id, input);
     return reply.code(201).send(jsonSafe(order));
+  });
+
+  // Technician workspace (pilot hardening, Parts 2 & 3). The list and detail are
+  // scoped on the server to the caller's own technician profile(s) — a technician
+  // never sees another organisation's inspection — and a signed-in customer may
+  // read the inspection for their own booking.
+  app.get("/v1/pdi/assigned", { preHandler: app.requirePermission("pdi:read") }, async (request, reply) => {
+    const orders = await listAssignedPdi(app, request.auth!);
+    return reply.send(jsonSafe({ items: orders }));
+  });
+
+  app.get("/v1/pdi/:id", { preHandler: app.requirePermission("pdi:read") }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const order = await getPdiOrderForActor(app, request.auth!, id);
+    return reply.send(jsonSafe(order));
+  });
+
+  // Accept/start the inspection (SCHEDULED → IN_PROGRESS). Idempotent; only the
+  // assigned technician (or platform oversight) may call it.
+  app.post("/v1/pdi/:id/accept", { preHandler: app.requirePermission("pdi:submit") }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const order = await acceptPdi(app, request.auth!, id);
+    return reply.send(jsonSafe(order));
   });
 
   app.post("/v1/pdi/:id/submit", { preHandler: app.requirePermission("pdi:submit") }, async (request, reply) => {

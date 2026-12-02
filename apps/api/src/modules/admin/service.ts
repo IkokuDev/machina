@@ -1,6 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import type { Permission } from "@abuja/shared";
 import { reconciliationFindings, reconciliationReport } from "../reporting/service.js";
+import { payoutReleaseState } from "../../lib/payout-policy.js";
+import { collectExpiringDocuments, EXPIRY_WINDOW_LABELS, type ExpiryWindows } from "../../lib/expiry.js";
+import { env } from "../../env.js";
 
 /**
  * Admin command centre (Workstream D).
@@ -55,6 +58,13 @@ const OPEN_INCIDENT_STATUSES = ["OPEN", "INVESTIGATING"] as const;
 const OPEN_DISPUTE_STATUSES = ["OPEN", "UNDER_REVIEW", "ESCALATED"] as const;
 const AWAITING_RELEASE_PAYOUT_STATUSES = ["PENDING", "APPROVED"] as const;
 const AWAITING_PROCESS_REFUND_STATUSES = ["PENDING", "APPROVED"] as const;
+
+/** Configured document-expiry warning windows (Part 5), shared by count + rows. */
+const EXPIRY_WINDOWS: ExpiryWindows = {
+  d30: env.DOCUMENT_EXPIRY_WARN_DAYS_30,
+  d14: env.DOCUMENT_EXPIRY_WARN_DAYS_14,
+  d7: env.DOCUMENT_EXPIRY_WARN_DAYS_7,
+};
 
 function ageMinutes(since: Date | null | undefined): number {
   if (!since) return 0;
@@ -396,6 +406,32 @@ const EXCEPTION_KINDS: ExceptionKind[] = [
       }));
     },
   },
+  {
+    kind: "document_expiring",
+    label: "Document expiring or expired",
+    severity: "warning",
+    permission: "supplier:verify",
+    href: "/ops/compliance",
+    count: async (app) => (await collectExpiringDocuments(app, new Date(), EXPIRY_WINDOWS)).length,
+    rows: async (app, limit) => {
+      const expiring = await collectExpiringDocuments(app, new Date(), EXPIRY_WINDOWS);
+      return expiring.slice(0, limit).map((d) => ({
+        kind: "document_expiring",
+        severity: "warning" as const,
+        label: "Document expiring or expired",
+        entityType: d.entityType,
+        entityId: d.entityId,
+        bookingId: null,
+        reference: null,
+        title: `${d.docCode} for ${d.ownerName}`,
+        detail: `${EXPIRY_WINDOW_LABELS[d.window]} · expires ${d.expiresAt.toISOString().slice(0, 10)}`,
+        // Age is how long an *expired* document has been overdue; a still-valid
+        // document has no age yet.
+        ageMinutes: d.window === "EXPIRED" ? ageMinutes(d.expiresAt) : 0,
+        href: "/ops/compliance",
+      }));
+    },
+  },
 ];
 
 const SEVERITY_RANK: Record<ExceptionSeverity, number> = { critical: 0, warning: 1, info: 2 };
@@ -468,6 +504,38 @@ export async function financeWorkstation(app: FastifyInstance) {
   const credits = ledger.find((l) => l.direction === "CREDIT")?._sum.amountMinor ?? 0n;
   const debits = ledger.find((l) => l.direction === "DEBIT")?._sum.amountMinor ?? 0n;
 
+  // Release readiness (pilot hardening, Part 4 #6): show the operator every
+  // reason a payout could not be released *before* they attempt it, using the
+  // same policy the release path enforces. Batched so the board stays cheap.
+  const bookingIds = [...new Set(awaitingPayouts.map((p) => p.bookingId))];
+  const flaggedBookingIds = new Set(recon.findings.map((f) => f.bookingId).filter((id): id is string => Boolean(id)));
+  const [payoutBookings, pdiOrders, openIncidents, openDisputes] = await Promise.all([
+    app.prisma.booking.findMany({
+      where: { id: { in: bookingIds } },
+      select: { id: true, reference: true, status: true, pdiRequired: true },
+    }),
+    app.prisma.pDIOrder.findMany({
+      where: { bookingId: { in: bookingIds } },
+      orderBy: { createdAt: "desc" },
+      select: { bookingId: true, status: true },
+    }),
+    app.prisma.breakdownIncident.findMany({
+      where: { bookingId: { in: bookingIds }, status: { in: ["OPEN", "INVESTIGATING"] } },
+      select: { bookingId: true },
+    }),
+    app.prisma.disputeCase.findMany({
+      where: { bookingId: { in: bookingIds }, status: { in: ["OPEN", "UNDER_REVIEW", "ESCALATED"] } },
+      select: { bookingId: true },
+    }),
+  ]);
+  const bookingById = new Map(payoutBookings.map((b) => [b.id, b]));
+  const latestPdiByBooking = new Map<string, string>();
+  for (const order of pdiOrders) {
+    if (!latestPdiByBooking.has(order.bookingId)) latestPdiByBooking.set(order.bookingId, order.status);
+  }
+  const incidentBookings = new Set(openIncidents.map((i) => i.bookingId));
+  const disputeBookings = new Set(openDisputes.map((d) => d.bookingId));
+
   return {
     escrow: { creditedMinor: credits, releasedMinor: debits, heldMinor: credits - debits },
     payouts: {
@@ -475,16 +543,31 @@ export async function financeWorkstation(app: FastifyInstance) {
       awaitingRelease: {
         count: awaitingPayouts.length,
         totalMinor: awaitingPayouts.reduce((acc, p) => acc + p.amountMinor, 0n),
-        items: awaitingPayouts.map((p) => ({
-          id: p.id,
-          bookingId: p.bookingId,
-          reference: p.booking.reference,
-          payeeType: p.payeeType,
-          status: p.status,
-          amountMinor: p.amountMinor,
-          currencyCode: p.currencyCode,
-          createdAt: p.createdAt,
-        })),
+        items: awaitingPayouts.map((p) => {
+          const booking = bookingById.get(p.bookingId);
+          const releaseState = payoutReleaseState({
+            bookingReference: booking?.reference ?? p.booking.reference,
+            bookingStatus: booking?.status ?? "UNKNOWN",
+            pdiRequired: booking?.pdiRequired ?? false,
+            latestPdiStatus: latestPdiByBooking.get(p.bookingId) ?? null,
+            hasOpenIncident: incidentBookings.has(p.bookingId),
+            hasOpenDispute: disputeBookings.has(p.bookingId),
+            hasReconciliationFinding: flaggedBookingIds.has(p.bookingId),
+          });
+          return {
+            id: p.id,
+            bookingId: p.bookingId,
+            reference: p.booking.reference,
+            payeeType: p.payeeType,
+            status: p.status,
+            amountMinor: p.amountMinor,
+            currencyCode: p.currencyCode,
+            createdAt: p.createdAt,
+            releasable: releaseState.releasable,
+            releaseBlockCode: releaseState.code,
+            releaseBlockReason: releaseState.reason,
+          };
+        }),
       },
     },
     refunds: {

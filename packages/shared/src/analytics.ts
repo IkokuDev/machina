@@ -17,6 +17,8 @@ export const ANALYTICS_EVENTS = [
   "pdi_failed",
   "pdi_auto_created",
   "pdi_waived",
+  "pdi_started",
+  "document_expiry_swept",
   "dispatch_milestone_completed",
   "daily_check_in_submitted",
   "check_in_sync_batch",

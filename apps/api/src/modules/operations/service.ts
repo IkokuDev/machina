@@ -3,6 +3,7 @@ import {
   BOOKING_TRANSITIONS,
   canTransition,
   conflict,
+  forbidden,
   notFound,
   type BookingStatus,
 } from "@abuja/shared";
@@ -17,6 +18,7 @@ import {
   type RawCheckInItem,
 } from "../../lib/offline/index.js";
 import { parseCheckInSms } from "../../lib/offline/sms.js";
+import { pdiDeepLink } from "../../lib/deep-links.js";
 import { env } from "../../env.js";
 import { loadBooking, transitionBooking, type MilestoneStep } from "../bookings/service.js";
 
@@ -126,7 +128,9 @@ async function notifyPdiScheduled(
     to: tech.phoneE164,
     body: renderTemplate(template?.body ?? "PDI for booking {{reference}} scheduled. Complete the checklist: {{link}}", {
       reference: booking.reference,
-      link: `${env.WEB_PUBLIC_URL}/pdi/${order.id}`,
+      // The destination route authenticates the visitor, so a forwarded link
+      // reveals nothing on its own (pilot hardening, Part 2).
+      link: pdiDeepLink(env.WEB_PUBLIC_URL, order.id),
     }),
     templateKey: "pdi.scheduled",
     relatedType: "Booking",
@@ -335,6 +339,170 @@ export async function submitPdi(
   });
 
   return app.prisma.pDIOrder.findUniqueOrThrow({ where: { id: pdiOrderId }, include: { checklist: true } });
+}
+
+// ---------------------------------------------------------------------------
+// Technician-facing pre-delivery inspection (pilot hardening, Parts 2 & 3)
+// ---------------------------------------------------------------------------
+
+/**
+ * The shape the technician workspace reads. It joins the booking, machine and
+ * checklist a technician needs to carry out the inspection, but never another
+ * organisation's rows: access is decided on the server by `assertPdiReadable`
+ * (and `technicianProfileIdsForUser` for the list), not by the caller's UI.
+ */
+const PDI_ORDER_INCLUDE = {
+  booking: {
+    select: {
+      id: true,
+      reference: true,
+      status: true,
+      startAt: true,
+      endAt: true,
+      siteAddress: true,
+      cityId: true,
+      pdiRequired: true,
+      machine: {
+        select: {
+          id: true,
+          title: true,
+          category: { select: { code: true, name: true } },
+          class: { select: { code: true, name: true } },
+        },
+      },
+    },
+  },
+  checklist: { orderBy: { sortOrder: "asc" as const } },
+};
+
+/** The technician profiles linked to a signed-in user (a user may hold several). */
+async function technicianProfileIdsForUser(app: FastifyInstance, userId: string): Promise<string[]> {
+  const profiles = await app.prisma.technicianProfile.findMany({ where: { userId }, select: { id: true } });
+  return profiles.map((p) => p.id);
+}
+
+/** True when the signed-in user is the technician this inspection is assigned to. */
+async function isAssignedTechnician(
+  app: FastifyInstance,
+  auth: AuthContext,
+  order: { technicianProfileId: string | null },
+): Promise<boolean> {
+  if (!order.technicianProfileId) return false;
+  const tech = await app.prisma.technicianProfile.findUnique({
+    where: { id: order.technicianProfileId },
+    select: { userId: true },
+  });
+  return Boolean(tech?.userId && tech.userId === auth.userId);
+}
+
+/** Server-side read gate: assigned technician, platform oversight, or the booking's own customer. */
+async function assertPdiReadable(
+  app: FastifyInstance,
+  auth: AuthContext,
+  order: { bookingId: string; technicianProfileId: string | null },
+): Promise<void> {
+  if (auth.isPlatformStaff) return;
+  if (await isAssignedTechnician(app, auth, order)) return;
+  // A customer / participant of the booking may read its own inspection; loadBooking
+  // throws a 403 when the caller has no relationship to the booking.
+  await loadBooking(app, auth, order.bookingId);
+}
+
+/**
+ * List the inspections assigned to the signed-in technician. Platform staff see
+ * the open queue across tenants for oversight; everyone else only ever sees rows
+ * whose `technicianProfileId` belongs to one of their own technician profiles.
+ */
+export async function listAssignedPdi(app: FastifyInstance, auth: AuthContext) {
+  if (auth.isPlatformStaff) {
+    return app.prisma.pDIOrder.findMany({
+      where: { status: { in: ["SCHEDULED", "IN_PROGRESS"] } },
+      include: PDI_ORDER_INCLUDE,
+      orderBy: [{ status: "asc" }, { scheduledAt: "asc" }],
+      take: 200,
+    });
+  }
+
+  const profileIds = await technicianProfileIdsForUser(app, auth.userId);
+  if (profileIds.length === 0) return [];
+  return app.prisma.pDIOrder.findMany({
+    where: { technicianProfileId: { in: profileIds } },
+    include: PDI_ORDER_INCLUDE,
+    orderBy: [{ status: "asc" }, { scheduledAt: "asc" }],
+    take: 200,
+  });
+}
+
+/** A single inspection the caller is allowed to read. */
+export async function getPdiOrderForActor(app: FastifyInstance, auth: AuthContext, pdiOrderId: string) {
+  const order = await app.prisma.pDIOrder.findUnique({
+    where: { id: pdiOrderId },
+    include: PDI_ORDER_INCLUDE,
+  });
+  if (!order) throw notFound("PDI order not found");
+  await assertPdiReadable(app, auth, order);
+  return order;
+}
+
+/**
+ * Accept/start a scheduled inspection: the smallest safe transition
+ * `SCHEDULED → IN_PROGRESS` (pilot hardening, Part 3). Idempotent — repeating
+ * the call returns the already-started order without a second audit event or a
+ * rewritten `startedAt`. Only the assigned technician (or platform oversight)
+ * may start it, and only a live, still-scheduled inspection is startable.
+ */
+export async function acceptPdi(app: FastifyInstance, auth: AuthContext, pdiOrderId: string) {
+  const order = await app.prisma.pDIOrder.findUnique({ where: { id: pdiOrderId } });
+  if (!order) throw notFound("PDI order not found");
+
+  // Idempotent: an inspection already under way is returned unchanged.
+  if (order.status === "IN_PROGRESS") {
+    return app.prisma.pDIOrder.findUniqueOrThrow({ where: { id: pdiOrderId }, include: PDI_ORDER_INCLUDE });
+  }
+  if (order.status !== "SCHEDULED") {
+    throw conflict(`A ${order.status} inspection cannot be accepted`, { code: "PDI_NOT_ACCEPTABLE" });
+  }
+
+  const booking = await app.prisma.booking.findUniqueOrThrow({ where: { id: order.bookingId } });
+  if (["CANCELLED", "REFUNDED", "EXPIRED"].includes(booking.status)) {
+    throw conflict(`This booking is ${booking.status}; its inspection can no longer be started`, {
+      code: "PDI_BOOKING_CLOSED",
+    });
+  }
+
+  // Only the assigned technician may start the inspection; platform staff retain
+  // an explicit oversight override (existing policy), never the technician role alone.
+  if (!auth.isPlatformStaff && !(await isAssignedTechnician(app, auth, order))) {
+    throw forbidden("Only the technician assigned to this inspection can accept it");
+  }
+
+  // Guarded write: if another request starts it first, we lose the race cleanly
+  // and return the started order rather than writing a second event.
+  const started = await app.prisma.pDIOrder.updateMany({
+    where: { id: pdiOrderId, status: "SCHEDULED" },
+    data: { status: "IN_PROGRESS", startedAt: order.startedAt ?? new Date() },
+  });
+  if (started.count === 0) {
+    return app.prisma.pDIOrder.findUniqueOrThrow({ where: { id: pdiOrderId }, include: PDI_ORDER_INCLUDE });
+  }
+
+  await app.audit.record({
+    actorUserId: auth.userId,
+    action: "pdi.started",
+    entityType: "PDIOrder",
+    entityId: pdiOrderId,
+    before: { status: order.status },
+    after: { status: "IN_PROGRESS" },
+    sourceChannel: "API",
+  });
+  await app.track.event({
+    event: "pdi_started",
+    actorUserId: auth.userId,
+    cityId: booking.cityId,
+    properties: { bookingId: order.bookingId, pdiOrderId },
+  });
+
+  return app.prisma.pDIOrder.findUniqueOrThrow({ where: { id: pdiOrderId }, include: PDI_ORDER_INCLUDE });
 }
 
 /** Complete one step of the 12-step dispatch chain. */

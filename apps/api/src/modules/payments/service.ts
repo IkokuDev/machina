@@ -6,6 +6,8 @@ import { env } from "../../env.js";
 import type { AuthContext } from "../../plugins/auth.js";
 import { postLedger, ledgerBalanceMinor } from "../../lib/ledger.js";
 import { invoiceNumber } from "../../lib/reference.js";
+import { payoutReleaseState, type PayoutReleaseState } from "../../lib/payout-policy.js";
+import { reconciliationFindings } from "../reporting/service.js";
 import { transitionBooking } from "../bookings/service.js";
 import { ensureRequiredPdi } from "../operations/service.js";
 
@@ -268,6 +270,53 @@ export function financeApprovalThresholdMinor(): bigint {
 }
 
 /**
+ * Gather the booking facts the release policy needs and evaluate them
+ * (pilot hardening, Part 4 #6). Shared by enforcement (`releasePayout`) and the
+ * finance workstation so the operator sees exactly what would block a release.
+ */
+export async function loadPayoutReleaseState(
+  app: FastifyInstance,
+  bookingId: string,
+): Promise<PayoutReleaseState> {
+  const booking = await app.prisma.booking.findUnique({
+    where: { id: bookingId },
+    select: { id: true, reference: true, status: true, pdiRequired: true },
+  });
+  if (!booking) {
+    return { releasable: false, code: "PAYOUT_BOOKING_MISSING", reason: "The booking for this payout no longer exists" };
+  }
+
+  const [pdi, incident, dispute, recon] = await Promise.all([
+    booking.pdiRequired
+      ? app.prisma.pDIOrder.findFirst({
+          where: { bookingId: booking.id },
+          orderBy: { createdAt: "desc" },
+          select: { status: true },
+        })
+      : Promise.resolve(null),
+    app.prisma.breakdownIncident.findFirst({
+      where: { bookingId: booking.id, status: { in: ["OPEN", "INVESTIGATING"] } },
+      select: { id: true },
+    }),
+    app.prisma.disputeCase.findFirst({
+      where: { bookingId: booking.id, status: { in: ["OPEN", "UNDER_REVIEW", "ESCALATED"] } },
+      select: { id: true },
+    }),
+    reconciliationFindings(app),
+  ]);
+
+  return payoutReleaseState({
+    bookingReference: booking.reference,
+    bookingStatus: booking.status,
+    pdiRequired: booking.pdiRequired,
+    latestPdiStatus: pdi?.status ?? null,
+    hasOpenIncident: Boolean(incident),
+    hasOpenDispute: Boolean(dispute),
+    hasReconciliationFinding: recon.findings.some((f) => f.bookingId === booking.id),
+  });
+}
+
+/**
  * Release a pending payout to its payee. Amounts at or above the approval
  * threshold require a second, different user to approve first (dual control);
  * smaller amounts are single-control. Manual action always carries a reason.
@@ -278,6 +327,17 @@ export async function releasePayout(app: FastifyInstance, auth: AuthContext, pay
   if (payout.status === "PAID") return payout;
   if (payout.status !== "PENDING" && payout.status !== "APPROVED") {
     throw conflict(`Payout is ${payout.status} and cannot be released`);
+  }
+
+  // State guard (pilot hardening, Part 4 #6): a payout may only leave escrow when
+  // the booking, PDI, dispatch, dispute, incident and reconciliation states
+  // satisfy the approved release policy. Enforced here on the server so the web
+  // UI cannot be the only thing standing between escrow and an unsafe release.
+  const releaseState = await loadPayoutReleaseState(app, payout.bookingId);
+  if (!releaseState.releasable) {
+    throw conflict(releaseState.reason ?? "This payout is not releasable", {
+      code: releaseState.code ?? undefined,
+    });
   }
 
   if (payout.amountMinor >= financeApprovalThresholdMinor()) {

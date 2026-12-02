@@ -97,7 +97,15 @@ export default function FinancePage() {
             {data.payouts.awaitingRelease.items.length === 0 ? <p className="muted">Nothing awaiting release.</p> : null}
             {data.payouts.awaitingRelease.items.map((p) => (
               <div className="row" key={p.id}>
-                <span className="k">{p.payeeType} · {p.reference} · {naira(p.amountMinor)}</span>
+                <span className="k">
+                  {p.payeeType} · {p.reference} · {naira(p.amountMinor)}
+                  {!p.releasable ? (
+                    <>
+                      <br />
+                      <span className="error">{p.releaseBlockReason ?? "Not releasable"}</span>
+                    </>
+                  ) : null}
+                </span>
                 <span>
                   {p.status}
                   <button
@@ -111,7 +119,8 @@ export default function FinancePage() {
                   <button
                     className="ghost"
                     style={{ width: "auto", margin: "0 0 0 8px", padding: "4px 8px" }}
-                    disabled={busy}
+                    disabled={busy || !p.releasable}
+                    title={p.releasable ? undefined : p.releaseBlockReason ?? "Not releasable"}
                     onClick={() => run(async () => { await api.releasePayout(p.id, "released via finance workstation"); await load(); })}
                   >
                     Release

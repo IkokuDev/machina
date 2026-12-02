@@ -39,7 +39,14 @@ template lives at [.env.example](file:///home/Sarugami/Documents/ProjectX/.env.e
 `NOTIFICATIONS_PROVIDER`, `PAYMENTS_PROVIDER`, `GEO_PROVIDER`, `GEO_ROAD_FACTOR`,
 `WEBHOOK_MAX_BYTES`, `FINANCE_APPROVAL_THRESHOLD_MINOR`,
 `PAYMENT_AMOUNT_TOLERANCE_MINOR`, `JOBS_WORKER_ENABLED`, `JOBS_POLL_INTERVAL_MS`,
-`JOBS_CONCURRENCY`, `ANALYTICS_ENABLED`, `METRICS_ENABLED`, `LOG_LEVEL`.
+`JOBS_CONCURRENCY`, `ANALYTICS_ENABLED`, `METRICS_ENABLED`, `LOG_LEVEL`,
+`DOCUMENT_EXPIRY_WARN_DAYS_30`, `DOCUMENT_EXPIRY_WARN_DAYS_14`,
+`DOCUMENT_EXPIRY_WARN_DAYS_7`.
+
+`DOCUMENT_EXPIRY_WARN_DAYS_30/14/7` (positive integers, defaults `30`/`14`/`7`)
+set the warning windows used by the `sweep.document_expiry` job and the
+`document_expiring` operations exception. They control alerting only — they never
+suspend a supplier, cancel a booking, or change a financial definition.
 
 ## Per-profile templates
 

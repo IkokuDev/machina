@@ -73,6 +73,10 @@ Defined in [handlers.ts](file:///home/Sarugami/Documents/ProjectX/apps/api/src/l
 | `sweep.notification_retry` | recurring | 2 min | 3 | Enqueue `notification.redeliver` for recently `FAILED` notifications (24 h window) |
 | `notification.redeliver` | enqueued by the sweep | — | 3 | Re-send one notification; throws to retry so failures back off |
 | `payment.webhook_apply` | enqueued by the webhook route | — | 8 | Apply a verified provider payment to its intent (escrow walk) |
+| `reconcile.ledger` | recurring | 15 min | 3 | Reconcile the ledger against settled records; audit `finance.reconciliation_discrepancy` when findings exist |
+| `alerts.evaluate` | recurring | 5 min | 3 | Evaluate alert rules and deliver to `ALERT_WEBHOOK_URL` when configured |
+| `sweep.document_expiry` | recurring | 6 h | 3 | Alert on expiring/expired supplier compliance documents and operator credentials; audit `document.expiry_alerted` per (document, window) |
+| `digest.pilot_scorecard` | recurring | 24 h | 3 | Emit the daily pilot scorecard digest |
 
 Recurring cadence is the *interval*; the worker also *ensures* one live job per
 recurring type every 30 s, so a deleted or lost recurring job self-heals.
