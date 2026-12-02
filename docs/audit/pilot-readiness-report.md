@@ -17,8 +17,8 @@ later regression can be compared against a fixed reference.
 | Item | Value |
 | --- | --- |
 | Branch | `main` |
-| HEAD | `a42891bc42c36e2fb5c338341c499303a1c6bfd7` — "feat(api, db): add pagination, caching, and indexes" |
-| Working tree | **not clean** — see §5 (uncommitted P0 hardening, Workstream L, and the UX-correction workstream) |
+| HEAD | `e1ae71d` — "feat: add operator professional profiles and signup flow features" |
+| Working tree | **clean** — frozen baseline; tagged `pilot-baseline-2026-12-02` (see §10) |
 | Node | `v26.13.1` (engine ≥ 22) |
 | pnpm | `12.21.0` |
 | Migrations | **13** (`20261130164921_init` … `20261202104158_operator_professional_profiles`) |
@@ -39,9 +39,9 @@ later regression can be compared against a fixed reference.
 | `pnpm build` | API (tsup, incl. `dist/worker.js`) + web (Next.js, 19 routes) clean ✓ |
 | `pnpm smoke` (against live `tsx` dev API) | **5/5 probes pass** ✓ |
 
-Re-run 2026-12-02 (post UX-correction): `pnpm verify` exits **0** end-to-end.
-Test counts moved from 35→**55** e2e and hold at **92** unit after the two new
-suites in §9.
+Re-run 2026-12-02 (post UX-correction): `pnpm verify` exits **0** end-to-end in
+**321s** (5m21s). Test counts moved from 35→**55** e2e and hold at **92** unit
+after the two new suites in §9.
 
 Smoke detail: liveness `ok (appEnv=local)` · readiness `ready` (database, maps,
 notifications, payments, queue, storage, worker) · root `abuja-machinery-api` ·
@@ -73,10 +73,19 @@ asserted values are unchanged; `tsc -p tsconfig.test.json --noEmit` now exits 0.
 `pnpm --filter @abuja/api typecheck:test` is now wired into `pnpm verify`, so this
 class of drift cannot recur unnoticed.
 
-## 5. Working tree — freeze caveat (action required)
+## 5. Baseline freeze — reconciliation and freeze record
 
-`git status` is **not clean**. The tree carries the delivered-but-uncommitted
-pilot-to-scale work:
+**Reconciliation (2026-12-02).** The task brief stated the working tree carried
+"delivered but uncommitted work", and an earlier revision of this report recorded
+`HEAD=a42891b` with a dirty tree. Inspection at freeze time found the tree
+**clean** at `HEAD=e1ae71d` — the P0 hardening, Workstream L, and UX-correction
+work have since been committed together as *"feat: add operator professional
+profiles and signup flow features"*. Substantive repo facts match the supplied
+readiness report (92 unit, 55 e2e across 9 files, 13 migrations, 19 route
+modules, 19 runbooks, 18 custom web pages = 19 routes). The only divergence was
+the stale "dirty tree" note; there was no uncommitted work to reconcile. Proceeded.
+
+The frozen baseline contains:
 
 - **P0 production hardening** (env `TRUST_PROXY`/`WEBHOOK_MAX_BYTES`, health
   maps/worker, `scripts/smoke.mjs`, `scripts/backup-restore-drill.sh`,
@@ -87,9 +96,8 @@ pilot-to-scale work:
   `20261202104158_operator_professional_profiles`, directory/onboarding/profile
   changes, web sign-up + order-builder pages, and the two e2e suites in §9).
 
-Until these are committed, the baseline is **verified but not frozen**. Freezing
-requires a single commit (or series) so the pilot HEAD is reproducible. This is
-a decision for the operator; no commit was made here.
+Freeze artefact: annotated tag **`pilot-baseline-2026-12-02`** (§10). The pilot
+must not be deployed from an uncommitted or unverified tree.
 
 ## 6. Provider adapters and environment posture (§2.6)
 
@@ -132,9 +140,10 @@ scheduled scorecard + geospatial calibration (§7), booking-level unit economics
 
 **Technically ready to begin the controlled pilot's *preparation* milestones.** The
 main verification path is fully green **and** the previously-red test-config
-typecheck is fixed and now guarded. Two gates remain before live bookings:
-(a) freeze the baseline by committing the uncommitted work, and (b) resolve the
-P0 human decisions and pin the pilot environment profile to `production`.
+typecheck is fixed and now guarded. Gate (a) — freezing the baseline — is now
+**done** (§5). One gate remains before live bookings: resolve the P0 human
+decisions and pin the pilot environment profile to `production` so no mock
+provider can run live.
 
 Ready for next stage: **yes for P0 decisions + provider sandbox validation; not
 yet for live money.**
@@ -167,3 +176,25 @@ The §8 analytics funnel is fully wired: server-side (`sign_up_completed`,
 `operator_profile_completed`, `operator_profile_published`, `booking_completed`)
 and client-side via the `/v1/analytics/events` allowlist. The full `pnpm verify`
 gate (§2) is green with both suites included.
+
+## 10. Freeze record
+
+| Item | Value |
+| --- | --- |
+| Baseline commit | `e1ae71d` ("feat: add operator professional profiles and signup flow features") |
+| Annotated tag | **`pilot-baseline-2026-12-02`** |
+| Verification command | `pnpm verify` → exit **0**, **321s** |
+| Smoke | `pnpm smoke` against live `tsx` dev API → **5/5** |
+| Verified by | TRAE (automated gate) |
+| Date | 2026-12-02 |
+
+To reproduce the frozen baseline exactly:
+
+```bash
+git fetch --tags
+git checkout pilot-baseline-2026-12-02
+pnpm install --frozen-lockfile
+pnpm db:start && pnpm db:migrate:deploy && pnpm db:seed
+pnpm verify
+pnpm dev:api &   # then: pnpm smoke
+```
