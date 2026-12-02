@@ -4,11 +4,13 @@ import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
 import { corsOrigins, env, isProduction, trustProxy } from "./env.js";
+import { tracingPlugin } from "./plugins/tracing.js";
 import { prismaPlugin } from "./plugins/prisma.js";
 import { metricsPlugin } from "./plugins/metrics.js";
 import { auditPlugin } from "./plugins/audit.js";
 import { flagsPlugin } from "./plugins/flags.js";
 import { authPlugin } from "./plugins/auth.js";
+import { errorTrackingPlugin } from "./plugins/error-tracking.js";
 import { errorHandlerPlugin } from "./plugins/errors.js";
 import { jobsPlugin } from "./plugins/jobs.js";
 import { healthRoutes } from "./modules/health/routes.js";
@@ -117,11 +119,15 @@ export async function buildApp(): Promise<FastifyInstance> {
   // Opt-in rate limiting: only routes that declare a `rateLimit` config are limited.
   await app.register(rateLimit, { global: false });
 
+  // Tracing first so every later hook/handler sees request.traceId/spanId.
+  await app.register(tracingPlugin);
   await app.register(prismaPlugin);
   await app.register(metricsPlugin);
   await app.register(auditPlugin);
   await app.register(flagsPlugin);
   await app.register(authPlugin);
+  // The error tracker must exist before the error handler that reports into it.
+  await app.register(errorTrackingPlugin);
   await app.register(errorHandlerPlugin);
   // Background-job runtime (queue + optional embedded worker).
   await app.register(jobsPlugin);

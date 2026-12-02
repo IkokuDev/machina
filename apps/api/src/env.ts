@@ -115,6 +115,13 @@ const envSchema = z.object({
   METRICS_TOKEN: z.string().optional(),
   ALERT_WEBHOOK_URL: z.string().url().optional(),
   ALERT_WEBHOOK_SECRET: z.string().optional(),
+  // Error tracking (§7). Server errors (5xx) are always logged and counted; when
+  // this webhook is set they are also POSTed to a Sentry-class collector. The
+  // delivery is signed with ERROR_TRACKING_SECRET (`x-error-signature`) when set.
+  ERROR_TRACKING_WEBHOOK_URL: z.string().url().optional(),
+  ERROR_TRACKING_SECRET: z.string().optional(),
+  /** Max error reports dispatched per rolling minute, per process (outage guard). */
+  ERROR_TRACKING_MAX_PER_MIN: z.coerce.number().int().positive().default(60),
 
   // Geospatial (Workstream E). `manual` is fully offline (database gazetteer +
   // haversine routing); `google`/`mapbox` call a live provider when a key is set
@@ -236,6 +243,17 @@ if (isDeployed && env.METRICS_ENABLED && !env.METRICS_TOKEN) {
 }
 if (env.ALERT_WEBHOOK_URL && !env.ALERT_WEBHOOK_SECRET) {
   warnings.push("ALERT_WEBHOOK_SECRET is unset; alert deliveries are not signed");
+}
+// Error tracking (§7). An unsigned error sink can be spoofed, and a deployed
+// environment with no sink means server errors never leave the box. Both are
+// warnings, not fatal, so a pilot is not blocked but the gap is surfaced loudly.
+if (env.ERROR_TRACKING_WEBHOOK_URL && !env.ERROR_TRACKING_SECRET) {
+  warnings.push("ERROR_TRACKING_SECRET is unset; error reports are not signed");
+}
+if (isDeployed && !env.ERROR_TRACKING_WEBHOOK_URL) {
+  warnings.push(
+    "ERROR_TRACKING_WEBHOOK_URL is unset; server errors are logged but not shipped to an error tracker",
+  );
 }
 // Low-bandwidth SMS fallback writes check-ins from an unauthenticated caller. With
 // no secret the route refuses all traffic rather than trust it, so this is a

@@ -21,6 +21,8 @@ export interface AppMetrics {
   uploadAttempts: Counter;
   jobsProcessed: Counter;
   queueDepth: Gauge;
+  /** Server errors shipped to the error-tracking sink (Workstream H / §7). */
+  errorReports: Counter;
   /** Render the Prometheus text exposition of every instrument. */
   render(): string;
 }
@@ -56,6 +58,10 @@ export function createMetrics(): AppMetrics {
     "abuja_queue_depth",
     "Background jobs currently in the queue, by status.",
   );
+  const errorReports = registry.counter(
+    "abuja_error_reports_total",
+    "Server errors dispatched to the error-tracking sink, by result.",
+  );
 
   return {
     registry,
@@ -66,6 +72,7 @@ export function createMetrics(): AppMetrics {
     uploadAttempts,
     jobsProcessed,
     queueDepth,
+    errorReports,
     render: () => registry.render(),
   };
 }

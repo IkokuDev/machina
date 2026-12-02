@@ -20,14 +20,34 @@ no ledger backing, unresolved duplicate payment, `/health/ready` reporting a `do
 component, or a critical alert from the observability board
 (`GET /v1/admin/observability`).
 
+### Detection sources
+
+An incident is usually noticed through one of these, in rough order of urgency:
+
+| Source | What it tells you | Where |
+| --- | --- | --- |
+| Critical alert webhook | The board has a `critical` signal (queue dead-letter, 5xx spike, reconciliation finding) | `ALERT_WEBHOOK_URL` (signed `x-alert-signature`); audited as `observability.alert_fired` |
+| Error tracker | Individual 5xx events with stack, route, `requestId` and `traceId` | `ERROR_TRACKING_WEBHOOK_URL` (signed `x-error-signature`) |
+| Readiness probe | A dependency is `down` | `GET /health/ready` (LB / uptime monitor) |
+| Board / metrics | Trend before it becomes an alert | `/ops/observability`, `GET /metrics` |
+| Support report | A user or operator spotted it first | ops channel |
+
+Escalation path: the on-call engineer owns the first 15 minutes (§2), declares the
+level, and — for SEV-1 — names an incident lead and notifies the operations lead
+and finance admin. The alert webhook and the error tracker are the two automated
+feeds that page a human; neither yet integrates a pager product (see
+[observability.md](./observability.md) §11).
+
 ---
 
 ## 2. First 15 minutes (any SEV)
 
 1. **Declare** the level and a single incident lead in the ops channel.
-2. **Capture evidence**: correlation id (`x-request-id`) from the failing
-   response, the request time, the affected booking/payout/refund id, and the
-   observability board state. Do not "fix forward" before this is recorded.
+2. **Capture evidence**: correlation id (`x-request-id`) and trace id
+   (`x-trace-id` / `traceparent`) from the failing response, the request time, the
+   affected booking/payout/refund id, the error-tracker event for the 5xx (if
+   one was shipped), and the observability board state. Do not "fix forward"
+   before this is recorded.
 3. **Contain** using the smallest lever: a feature flag kill switch, a rate-limit
    change, or the emergency shutdown (§3).
 4. **Communicate** a holding statement to affected parties; no financial

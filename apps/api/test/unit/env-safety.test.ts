@@ -44,6 +44,8 @@ const SAFE_PROD: Record<string, string> = {
   TRUST_PROXY: "10.0.0.0/8",
   METRICS_TOKEN: "scrape-token",
   SMS_WEBHOOK_SECRET: "sms-secret",
+  ERROR_TRACKING_WEBHOOK_URL: "https://errors.abuja.example/ingest",
+  ERROR_TRACKING_SECRET: "error-report-secret",
 };
 
 interface BootResult {
@@ -156,5 +158,19 @@ test("an unpinned TRUST_PROXY in production is a warning, not a fatal error", ()
   const result = boot({ TRUST_PROXY: "true" });
   assert.equal(result.code, 0, `expected exit 0, got ${result.code}\n${result.stderr}`);
   assert.match(result.stderr, /TRUST_PROXY=true trusts every hop/);
+  assert.doesNotMatch(result.stderr, /refused to start/i);
+});
+
+test("an unsigned error-tracking sink is a warning, not a fatal error", () => {
+  const result = boot({ ERROR_TRACKING_SECRET: undefined });
+  assert.equal(result.code, 0, `expected exit 0, got ${result.code}\n${result.stderr}`);
+  assert.match(result.stderr, /ERROR_TRACKING_SECRET is unset/);
+  assert.doesNotMatch(result.stderr, /refused to start/i);
+});
+
+test("a deployed environment with no error sink is a warning, not fatal", () => {
+  const result = boot({ ERROR_TRACKING_WEBHOOK_URL: undefined, ERROR_TRACKING_SECRET: undefined });
+  assert.equal(result.code, 0, `expected exit 0, got ${result.code}\n${result.stderr}`);
+  assert.match(result.stderr, /not shipped to an error tracker/);
   assert.doesNotMatch(result.stderr, /refused to start/i);
 });
