@@ -18,7 +18,7 @@ const searchSchema = z.object({
  * customer may legitimately see — supplier identity is limited to display name.
  */
 export async function machineRoutes(app: FastifyInstance) {
-  app.get("/v1/machines", async (request, reply) => {
+  app.get("/v1/machines", { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } }, async (request, reply) => {
     const query = parseOrThrow(searchSchema, request.query);
 
     let cityId: string | undefined;
@@ -67,7 +67,7 @@ export async function machineRoutes(app: FastifyInstance) {
         photos: { orderBy: { sortOrder: "asc" }, take: 1, include: { asset: { select: { storageKey: true } } } },
         rateCards: { orderBy: { effectiveFrom: "desc" }, take: 1 },
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: query.limit + 1,
       ...(query.cursor ? { cursor: { id: query.cursor }, skip: 1 } : {}),
     });

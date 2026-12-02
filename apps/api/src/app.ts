@@ -3,7 +3,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
-import { corsOrigins, env, isProduction } from "./env.js";
+import { corsOrigins, env, isProduction, trustProxy } from "./env.js";
 import { prismaPlugin } from "./plugins/prisma.js";
 import { metricsPlugin } from "./plugins/metrics.js";
 import { auditPlugin } from "./plugins/audit.js";
@@ -72,7 +72,9 @@ export async function buildApp(): Promise<FastifyInstance> {
             },
           }),
     },
-    trustProxy: true,
+    // Driven by TRUST_PROXY so the rate-limit key reflects the real topology
+    // rather than trusting a client-forgeable X-Forwarded-For (Workstream A/P0).
+    trustProxy,
   });
 
   // Surface the correlation id on every response so clients and support can quote

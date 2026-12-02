@@ -1,8 +1,10 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 import { badRequest, newId, notFound } from "@abuja/shared";
-import { env } from "../../env.js";
+import { env, isProduction } from "../../env.js";
 import { jsonSafe } from "../../lib/json.js";
 import { parseOrThrow } from "../../lib/http.js";
+import { cursorArgs, cursorPaginationSchema, toCursorPage } from "../../lib/pagination.js";
 import { getPaymentProvider } from "../../integrations/payments/index.js";
 import { loadBooking } from "../bookings/service.js";
 import { createRefundSchema, createPaymentIntentSchema, approveFinanceSchema, releasePayoutSchema } from "./schemas.js";
@@ -29,6 +31,10 @@ interface PaystackWebhookBody {
   data?: { id?: number; reference?: string; status?: string; amount?: number; currency?: string };
 }
 
+const payoutListQuery = cursorPaginationSchema.extend({
+  status: z.string().optional(),
+});
+
 /**
  * Payments module (Phase 5b): payment intents, escrow ledger, invoices, payouts
  * and refunds. The public surface is the webhook; everything else is
@@ -36,11 +42,20 @@ interface PaystackWebhookBody {
  */
 export async function paymentRoutes(app: FastifyInstance) {
   // --- Provider webhook (unauthenticated, signature-verified) ---------------
-  // Generous per-IP cap: the provider may burst, and duplicate deliveries are
-  // already idempotent, but an unbounded public endpoint is a DoS surface.
+  // The endpoint is public, so it is defended in depth: a per-IP rate limit
+  // (the provider may burst, and duplicate deliveries are already idempotent,
+  // but an unbounded public endpoint is a DoS surface), a tight payload cap so
+  // an oversized flood is refused before it is parsed, HMAC signature
+  // verification over the raw body, and an idempotency key on
+  // `event:reference` so a replayed delivery is acknowledged without
+  // double-posting. Provider events carry no trusted timestamp, so replay
+  // protection is the idempotency record rather than a wall-clock window.
   app.post(
     "/webhooks/paystack",
-    { config: { rateLimit: { max: 600, timeWindow: "1 minute" } } },
+    {
+      bodyLimit: env.WEBHOOK_MAX_BYTES,
+      config: { rateLimit: { max: 600, timeWindow: "1 minute" } },
+    },
     async (request, reply) => {
       const provider = getPaymentProvider();
       const signature = request.headers["x-paystack-signature"];
@@ -185,13 +200,14 @@ export async function paymentRoutes(app: FastifyInstance) {
   });
 
   app.get("/v1/payouts", { preHandler: app.requirePermission("payout:read") }, async (request, reply) => {
-    const query = request.query as { status?: string };
+    const query = parseOrThrow(payoutListQuery, request.query);
     const payouts = await app.prisma.payout.findMany({
       where: query.status ? { status: query.status as never } : undefined,
-      orderBy: { createdAt: "desc" },
-      take: 100,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...cursorArgs(query),
     });
-    return reply.send(jsonSafe({ items: payouts }));
+    const page = toCursorPage(payouts, query.limit);
+    return reply.send(jsonSafe({ items: page.items, nextCursor: page.nextCursor }));
   });
 
   app.post(
@@ -251,8 +267,11 @@ export async function paymentRoutes(app: FastifyInstance) {
     },
   );
 
-  // Development helper so the mock provider's redirect target resolves.
-  if (env.PAYMENTS_PROVIDER !== "paystack") {
+  // Development helper so the mock provider's redirect target resolves. Two
+  // independent gates: the mock provider must be selected *and* we must not be
+  // in production, so a route that was accidentally left registered can never
+  // serve a fake checkout to a real customer.
+  if (!isProduction && env.PAYMENTS_PROVIDER !== "paystack") {
     app.get("/v1/payments/mock-checkout", async (request, reply) => {
       const query = request.query as { reference?: string };
       const reference = query.reference ?? newId("mockref");

@@ -103,21 +103,21 @@ test("scorecard: gte targets are met at or above, lte at or below", () => {
   ];
 
   const exact = evaluateScorecard(targets, { machines: 20, unapproved: 0 });
-  assert.equal(exact.items[0].met, true);
-  assert.equal(exact.items[1].met, true);
+  assert.equal(exact.items[0]?.met, true);
+  assert.equal(exact.items[1]?.met, true);
   assert.equal(exact.allMet, true);
 
   const short = evaluateScorecard(targets, { machines: 19, unapproved: 1 });
-  assert.equal(short.items[0].met, false);
-  assert.equal(short.items[1].met, false);
+  assert.equal(short.items[0]?.met, false);
+  assert.equal(short.items[1]?.met, false);
   assert.equal(short.allMet, false);
 });
 
 test("scorecard: an unmeasurable (null) actual is never met", () => {
   const targets = [{ key: "x", label: "X", target: 0, unit: "pct" as const, comparator: "gte" as const }];
   const card = evaluateScorecard(targets, { x: null });
-  assert.equal(card.items[0].actual, null);
-  assert.equal(card.items[0].met, false);
+  assert.equal(card.items[0]?.actual, null);
+  assert.equal(card.items[0]?.met, false);
   assert.equal(card.allMet, false);
 });
 

@@ -171,7 +171,8 @@ Nothing exists yet; build in priority order.
   ✅ **Delivered** — see [offline-and-sms.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/offline-and-sms.md); service-worker background sync, offline photo capture and GPS tagging deferred.
 - **Workstream K** — pilot SOPs, checklists, controls, scorecard.
   ✅ **Delivered** — see [pilot-runbook.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/pilot-runbook.md); scheduled scorecard digest deferred.
-- **Workstream L** — pagination, caching, load tests, archival.
+- **Workstream L** — pagination, caching, load tests, archival. → **Delivered** — see
+  [performance.md](../operations/performance.md); event archival/retention deferred.
 - **Expansion §19** — API versioning + OpenAPI; org multi-user/projects; city-scoped reports.
 
 ---
@@ -194,7 +195,7 @@ reordering found — foundations for A/B/C already exist).
 | 9 | **I** Feature flags | flag model + evaluation + audit | A, D | ✅ shipped |
 | 10 | **J** Low-bandwidth | offline check-in + retry + draft | C, I | ✅ shipped |
 | 11 | **K** Pilot tooling | SOPs, checklists, controls, scorecard | D, F | ✅ shipped |
-| 12 | **L** Performance | pagination, indexes, caching, load tests | all |
+| 12 | **L** Performance | pagination, indexes, caching, load tests | all | ✅ shipped |
 
 ---
 
@@ -666,3 +667,96 @@ analytics + tests + docs + migration/rollback).
   and the supplier-verification checklist are operational judgements; debrief
   questions and the `pdi_required` review policy need a human owner; the
   "escrow" wording remains a legal-review question.
+
+### Pilot-to-scale — P0 production hardening ✅
+
+Baseline and backlog: [pilot-scale-gap-report.md](./pilot-scale-gap-report.md).
+
+- **DB** — none. No schema change: the hardening is configuration, routing and
+  operational tooling.
+- **Backend** — `env.ts` gains `TRUST_PROXY` (default `true`) and
+  `WEBHOOK_MAX_BYTES` (default 64 KiB) and derives a `trustProxy` value
+  (boolean for `true`/`false`, otherwise the raw allow-list is passed to
+  Fastify). `app.ts` now uses `trustProxy` instead of an unconditional `true`.
+  `modules/payments/routes.ts` adds `bodyLimit: env.WEBHOOK_MAX_BYTES` to the
+  public webhook and gates the mock-checkout helper on `!isProduction` as well
+  as the provider check. `modules/health/routes.ts` adds `maps` and `worker`
+  components to `/health/ready`.
+- **Ops tooling** — `scripts/smoke.mjs` (post-deploy smoke suite; root script
+  `pnpm smoke`) and `scripts/backup-restore-drill.sh` (restore-into-scratch
+  drill). Root + `@abuja/db` gain `migrate:deploy` / `migrate:status` entry
+  points (`pnpm db:migrate:deploy`, `pnpm db:migrate:status`).
+- **Docs** — new [incident-response.md](../operations/incident-response.md)
+  (severity levels, emergency shutdown, payment incident handling,
+  rollback/forward-recovery, backup drill, smoke test);
+  [production-readiness-checklist.md](../operations/production-readiness-checklist.md)
+  gains a release-process section and the new gates;
+  [environment-matrix.md](../operations/environment-matrix.md) and
+  [.env.example](../../.env.example) list the two new variables.
+- **Tests** — the readiness e2e now asserts the `maps`/`worker` components; two
+  new e2e cases cover the oversized-webhook `413` and the non-production
+  mock-checkout gate. **85 unit / 35 e2e green**; `pnpm typecheck` 4/4;
+  `pnpm build` clean.
+- **Env** — `TRUST_PROXY`, `WEBHOOK_MAX_BYTES` (both have safe defaults).
+- **Rollback** — revert the two env vars to their defaults and redeploy; no
+  schema or data migration is involved.
+- **Gaps (tracked → P1)** — CD deploy jobs + container image build remain
+  undocumented in automation; a container-level smoke harness is not yet wired
+  into CI; the backup drill requires pg client binaries on the ops host.
+- **Requires operator / legal / field validation** — the real LB CIDR set for
+  `TRUST_PROXY`, the retention window for backups, and the legal/finance
+  sign-offs remain human decisions.
+
+### Workstream L — performance, pagination & query discipline ✅
+
+Contract and full detail: [performance.md](../operations/performance.md).
+
+- **DB / migrations — additive only.** Two new index migrations (pure
+  `CREATE INDEX`, no data or column change): `20261202032700_add_performance_indexes`
+  (8 indexes across booking, payout, supplier_profile, operator_profile, machine,
+  lowbed_vehicle, audit_event) and `20261202050000_add_cursor_pagination_indexes`
+  (4 indexes: `quote_session` ×2, `site_location` ×2). Applied with
+  `pnpm db:migrate:deploy`; `prisma migrate status` reports 12 migrations, up to
+  date.
+- **Backend.** New [`lib/pagination.ts`](file:///home/Sarugami/Documents/ProjectX/apps/api/src/lib/pagination.ts)
+  is the single cursor-pagination primitive (`limit` 1..100 default 20, `cursor`,
+  response `nextCursor`; deterministic `[{createdAt|updatedAt:"desc"},{id:"desc"}]`
+  ordering). Rolled out to directory, bookings, payouts, supply (5 lists),
+  onboarding, quotes (`/v1/quotes`, `/v1/quotes/mine/active`) and sites
+  (`/v1/sites`); `/v1/machines` search ordering stabilised with an `id` tiebreak.
+  The superseded offset `paginationSchema`/`Page<T>` was removed from `lib/http.ts`
+  to leave one contract. New [`lib/cache.ts`](file:///home/Sarugami/Documents/ProjectX/apps/api/src/lib/cache.ts)
+  (per-app TTL cache with a max-entries ceiling) now backs the catalogue, city
+  reference and `resolvePolicy` reads — the policy cache is keyed by app instance
+  via `WeakMap` with a 15 s TTL. Rate limits added to `GET /v1/machines` and
+  `GET /v1/quotes/:id/availability`. All changes are additive: every list still
+  returns `items`.
+- **Ops tooling.** [`scripts/query-plans.sql`](file:///home/Sarugami/Documents/ProjectX/scripts/query-plans.sql)
+  (EXPLAIN ANALYZE for the availability, search and queue paths);
+  [`scripts/loadtest.mjs`](file:///home/Sarugami/Documents/ProjectX/scripts/loadtest.mjs)
+  (dependency-free p50/p95/p99 + RPS harness with a baseline/regression gate and an
+  opt-in absolute-target mode);
+  [`scripts/perf-targets.json`](file:///home/Sarugami/Documents/ProjectX/scripts/perf-targets.json)
+  (per-endpoint-class p95 ceilings). Root scripts `loadtest`, `perf:check`,
+  `loadtest:baseline`.
+- **Tests (run).** New `test/unit/pagination-cache.test.ts` (7 cases: pagination
+  schema/args/page + TTL cache load/invalidate/evict). **92 unit / 35 e2e green**;
+  `pnpm typecheck` 4/4; `pnpm build` clean; `pnpm smoke` 5/5 live; load harness
+  exercised live — `pnpm loadtest` exits 0 (informational), `pnpm perf:check`
+  correctly fails on this CPU-throttled dev box (documented as an environment
+  artefact, not a regression).
+- **Env / credentials.** None added.
+- **Limitations.** Caching is in-process (one cache per instance; a shared cache is
+  a later concern); automation/retention of `audit_event` / `analytics_event` is
+  not yet built; load tests are not yet wired into CI (the pipeline does not stand
+  an API up); query-plan inspection stays a manual operator step against a seeded
+  volume; `scripts/perf-baseline.json` is intentionally not committed.
+- **Pre-existing, not touched.** `pnpm --filter @abuja/api typecheck:test` reports
+  strict-null errors in the committed Workstream K `test/unit/pilot.test.ts` —
+  unrelated to L and left as-is.
+- **Requires operator / field validation.** The §5 absolute targets should be
+  ratified against the production host; adopting a shared cache (Redis) depends on
+  measured reference-read volume.
+- **Readiness for pilot.** List endpoints are bounded and index-backed, hot
+  reference reads are served from cache, expensive endpoints are rate-limited, and
+  a regression gate exists to catch drift. No blocking gap for the pilot.

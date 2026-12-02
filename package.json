@@ -11,15 +11,23 @@
     "db:start": "pnpm --filter @abuja/db db:start",
     "db:stop": "pnpm --filter @abuja/db db:stop",
     "db:migrate": "pnpm --filter @abuja/db migrate",
+    "db:migrate:deploy": "pnpm --filter @abuja/db migrate:deploy",
+    "db:migrate:status": "pnpm --filter @abuja/db migrate:status",
     "db:seed": "pnpm --filter @abuja/db seed",
     "db:reset": "pnpm --filter @abuja/db reset",
     "generate": "pnpm --filter @abuja/db generate",
+    "prisma:validate": "pnpm --filter @abuja/db validate",
     "dev:api": "pnpm --filter @abuja/api dev",
     "dev:worker": "pnpm --filter @abuja/api dev:worker",
     "dev:web": "pnpm --filter @abuja/web dev",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
+    "typecheck:test": "pnpm --filter @abuja/api typecheck:test",
     "test": "pnpm -r test",
-    "verify": "pnpm generate && pnpm typecheck && pnpm --filter @abuja/api test && pnpm build"
+    "verify": "pnpm generate && pnpm prisma:validate && pnpm typecheck && pnpm typecheck:test && pnpm --filter @abuja/api test && pnpm build",
+    "smoke": "node scripts/smoke.mjs",
+    "loadtest": "node scripts/loadtest.mjs",
+    "perf:check": "LOAD_ENFORCE_TARGETS=1 node scripts/loadtest.mjs",
+    "loadtest:baseline": "node scripts/loadtest.mjs --record"
   }
 }

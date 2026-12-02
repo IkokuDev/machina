@@ -1,0 +1,16 @@
+{
+  "$comment": "Workstream L performance contract. p95Ms is the ceiling for each endpoint class; the load harness (scripts/loadtest.mjs) fails when a scenario's p95 exceeds it, or when p95 regresses more than `regressionFactor` versus the recorded baseline (scripts/perf-baseline.json).",
+  "concurrency": 10,
+  "requestsPerScenario": 200,
+  "regressionFactor": 1.5,
+  "scenarios": [
+    { "name": "liveness",       "method": "GET", "path": "/health",                     "auth": "none",   "p95Ms": 50 },
+    { "name": "readiness",      "method": "GET", "path": "/health/ready",               "auth": "none",   "p95Ms": 80 },
+    { "name": "cities",         "method": "GET", "path": "/v1/locations/cities",        "auth": "none",   "p95Ms": 100 },
+    { "name": "catalogue",      "method": "GET", "path": "/v1/catalogue/categories",    "auth": "none",   "p95Ms": 100 },
+    { "name": "machine-search", "method": "GET", "path": "/v1/machines?limit=20",       "auth": "none",   "p95Ms": 400 },
+    { "name": "directory",      "method": "GET", "path": "/v1/directory/operators",     "auth": "none",   "p95Ms": 400 },
+    { "name": "bookings-list",  "method": "GET", "path": "/v1/bookings?limit=20",       "auth": "bearer", "p95Ms": 400 },
+    { "name": "admin-overview", "method": "GET", "path": "/v1/admin/overview",          "auth": "bearer", "p95Ms": 1000 }
+  ]
+}

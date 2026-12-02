@@ -305,6 +305,7 @@ model SupplierProfile {
   payouts          Payout[]
 
   @@index([status])
+  @@index([organisationId, createdAt])
   @@map("supplier_profile")
 }
 
@@ -447,6 +448,7 @@ model Machine {
 
   @@index([status, primaryCityId])
   @@index([categoryId, classId])
+  @@index([status, createdAt])
   @@map("machine")
 }
 
@@ -552,6 +554,7 @@ model OperatorProfile {
   bookings        Booking[]
 
   @@index([status])
+  @@index([primaryCityId, status])
   @@map("operator_profile")
 }
 
@@ -628,6 +631,7 @@ model LowbedVehicle {
   bookings        Booking[]
   preferredForMachines Machine[]          @relation("MachinePreferredLowbed")
 
+  @@index([status, primaryCityId])
   @@map("lowbed_vehicle")
 }
 
@@ -770,6 +774,8 @@ model SiteLocation {
   createdAt     DateTime @default(now())
 
   @@index([cityId])
+  @@index([organisationId, createdAt])
+  @@index([createdById, createdAt])
   @@map("site_location")
 }
 
@@ -832,6 +838,7 @@ model AuditEvent {
   @@index([entityType, entityId])
   @@index([actorUserId, createdAt])
   @@index([action, createdAt])
+  @@index([createdAt])
   @@map("audit_event")
 }
 
@@ -974,6 +981,8 @@ model QuoteSession {
 
   @@index([customerUserId, status])
   @@index([cityId, status])
+  @@index([customerUserId, updatedAt])
+  @@index([updatedAt])
   @@map("quote_session")
 }
 
@@ -1101,6 +1110,8 @@ model Booking {
   @@index([customerUserId, status])
   @@index([machineId, startAt, endAt])
   @@index([status, createdAt])
+  @@index([customerUserId, createdAt])
+  @@index([createdAt])
   @@map("booking")
 }
 
@@ -1353,6 +1364,7 @@ model Payout {
 
   @@index([bookingId])
   @@index([status])
+  @@index([status, createdAt])
   @@map("payout")
 }
 

@@ -159,10 +159,36 @@ test("the readiness probe reports every dependency over the real stack", async (
 
   const ready = expect(await app().inject({ method: "GET", url: "/health/ready" }), 200, "readiness");
   assert.equal(ready.status, "ready");
-  for (const name of ["database", "storage", "payments", "notifications", "queue"]) {
+  for (const name of ["database", "storage", "payments", "notifications", "maps", "queue", "worker"]) {
     assert.ok(ready.components[name], `${name} must be probed`);
   }
   assert.equal(ready.components.database.status, "up", "the database must be reachable");
+});
+
+// --- Release safety (P0 hardening) -----------------------------------------
+
+test("the payment webhook refuses an oversized payload before parsing it", async (t) => {
+  if (!envObj) return t.skip(`e2e environment unavailable: ${envError?.message}`);
+
+  // A body just above the 64 KiB cap must be rejected with 413, not buffered.
+  const oversized = "x".repeat(70 * 1024);
+  const res = await app().inject({
+    method: "POST",
+    url: "/webhooks/paystack",
+    headers: { "content-type": "application/json", "x-paystack-signature": "deadbeef" },
+    payload: oversized,
+  });
+  assert.equal(res.statusCode, 413, `expected 413 for an oversized webhook body, got ${res.statusCode}`);
+});
+
+test("the mock checkout helper is only served outside production", async (t) => {
+  if (!envObj) return t.skip(`e2e environment unavailable: ${envError?.message}`);
+
+  // In the local/test profile (PAYMENTS_PROVIDER=mock, not production) the helper
+  // is reachable, which is what the configurator's mock redirect relies on.
+  const res = await app().inject({ method: "GET", url: "/v1/payments/mock-checkout?reference=smoke" });
+  assert.equal(res.statusCode, 200, "the mock checkout helper must be reachable in non-production");
+  assert.match(res.body, /Mock checkout/);
 });
 
 // --- Observability (Workstream H) ------------------------------------------

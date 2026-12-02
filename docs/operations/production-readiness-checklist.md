@@ -21,7 +21,8 @@ to a Workstream A requirement (build-prompt §4).
 
 ## Data
 - [ ] All migrations applied via `migrate:deploy`; `prisma migrate status` clean.
-- [ ] Pre-deploy snapshot taken; restore procedure rehearsed.
+- [ ] Pre-deploy snapshot taken; restore drill run:
+      `./scripts/backup-restore-drill.sh` (see [incident-response.md](./incident-response.md) §7).
 - [ ] Seed/demo data is **not** present in production.
 - [ ] Database indexes cover the hot query paths (bookings by status,
       ledger by booking, milestones by due date).
@@ -34,6 +35,7 @@ to a Workstream A requirement (build-prompt §4).
 - [ ] Log redaction verified for auth headers, cookies, tokens, `dataBase64`.
 - [ ] `trustProxy` matches the real LB topology (rate-limit key integrity).
 - [ ] Mock-only endpoints (e.g. mock checkout) are not reachable in production.
+- [ ] `WEBHOOK_MAX_BYTES` set; an oversized webhook body is rejected with 413.
 
 ## Payments (with Workstream F)
 - [ ] Webhook signature verification tested against the live provider.
@@ -53,6 +55,11 @@ to a Workstream A requirement (build-prompt §4).
 - [ ] Supply cohort verified/onboarded; pilot controls configured.
 - [ ] SOPs and escalation contacts in place.
 - [ ] Legal/compliance review of the payment + contracting model completed.
+
+## Release process
+- [ ] Change summary, migration notes and feature-flag plan attached.
+- [ ] Rollback plan recorded (see [incident-response.md](./incident-response.md) §6).
+- [ ] Post-deploy smoke suite passed: `SMOKE_BASE_URL=<url> pnpm smoke`.
 
 ## Sign-off
 

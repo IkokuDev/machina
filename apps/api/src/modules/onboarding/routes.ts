@@ -4,6 +4,7 @@ import { badRequest, conflict, forbidden, notFound, unauthorized } from "@abuja/
 import { env } from "../../env.js";
 import { jsonSafe } from "../../lib/json.js";
 import { parseOrThrow } from "../../lib/http.js";
+import { cursorArgs, cursorPaginationSchema, toCursorPage } from "../../lib/pagination.js";
 import { normalisePhone } from "../../lib/crypto.js";
 import { assertSupplierAccess } from "../../lib/tenancy.js";
 import {
@@ -38,6 +39,14 @@ import {
 
 type Scope = "SUPPLIER" | "MACHINE" | "OPERATOR" | "LOWBED" | "TECHNICIAN";
 const scopeEnum = z.enum(["SUPPLIER", "MACHINE", "OPERATOR", "LOWBED", "TECHNICIAN"]);
+
+/**
+ * Defensive ceiling for the `/me` overview, which returns a whole workspace in
+ * one call and therefore cannot be cursor-paginated without reshaping the
+ * dashboard. It bounds each collection so a pathological account cannot ask the
+ * database for an unbounded result set (Workstream L).
+ */
+const OVERVIEW_COLLECTION_CAP = 500;
 
 // --- Ownership guards ------------------------------------------------------
 
@@ -272,6 +281,7 @@ export async function onboardingRoutes(app: FastifyInstance) {
       where: orgFilter,
       include: { documents: { orderBy: { createdAt: "asc" } } },
       orderBy: { createdAt: "asc" },
+      take: OVERVIEW_COLLECTION_CAP,
     });
     const supplierIds = suppliers.map((s) => s.id);
 
@@ -288,6 +298,7 @@ export async function onboardingRoutes(app: FastifyInstance) {
         serviceAreas: { include: { serviceArea: { select: { code: true, name: true } } } },
       },
       orderBy: { createdAt: "asc" },
+      take: OVERVIEW_COLLECTION_CAP,
     });
 
     const machines = await app.prisma.machine.findMany({
@@ -300,12 +311,14 @@ export async function onboardingRoutes(app: FastifyInstance) {
         preferredLowbedVehicle: { select: { id: true, plateNumber: true, payloadTons: true } },
       },
       orderBy: { createdAt: "asc" },
+      take: OVERVIEW_COLLECTION_CAP,
     });
 
     const lowbeds = await app.prisma.lowbedVehicle.findMany({
       where: auth.isPlatformStaff ? undefined : { supplierProfileId: { in: supplierIds } },
       include: { rates: { where: { effectiveTo: null }, orderBy: { effectiveFrom: "desc" }, take: 1 } },
       orderBy: { createdAt: "asc" },
+      take: OVERVIEW_COLLECTION_CAP,
     });
 
     const supplierKyc = await Promise.all(
@@ -526,6 +539,7 @@ export async function onboardingRoutes(app: FastifyInstance) {
 
   app.get("/v1/onboarding/operators", selfOnly, async (request, reply) => {
     const auth = request.auth!;
+    const query = parseOrThrow(cursorPaginationSchema, request.query);
     const operators = await app.prisma.operatorProfile.findMany({
       where: auth.isPlatformStaff ? undefined : { userId: auth.userId },
       include: {
@@ -534,9 +548,11 @@ export async function onboardingRoutes(app: FastifyInstance) {
         competencies: { include: { class: true } },
         serviceAreas: { include: { serviceArea: true } },
       },
-      orderBy: { createdAt: "asc" },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      ...cursorArgs(query),
     });
-    return reply.send(jsonSafe({ items: operators }));
+    const page = toCursorPage(operators, query.limit);
+    return reply.send(jsonSafe({ items: page.items, nextCursor: page.nextCursor }));
   });
 
   app.patch("/v1/onboarding/operators/:id", selfOnly, async (request, reply) => {
@@ -850,14 +866,17 @@ export async function onboardingRoutes(app: FastifyInstance) {
 
   app.get("/v1/onboarding/lowbeds", selfOnly, async (request, reply) => {
     const auth = request.auth!;
+    const query = parseOrThrow(cursorPaginationSchema, request.query);
     const lowbeds = await app.prisma.lowbedVehicle.findMany({
       where: auth.isPlatformStaff
         ? undefined
         : { supplierProfile: { organisationId: { in: auth.organisationIds } } },
       include: { rates: { where: { effectiveTo: null }, orderBy: { effectiveFrom: "desc" }, take: 1 } },
-      orderBy: { createdAt: "asc" },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      ...cursorArgs(query),
     });
-    return reply.send(jsonSafe({ items: lowbeds }));
+    const page = toCursorPage(lowbeds, query.limit);
+    return reply.send(jsonSafe({ items: page.items, nextCursor: page.nextCursor }));
   });
 }
 

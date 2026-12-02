@@ -54,6 +54,14 @@ export async function healthRoutes(app: FastifyInstance) {
         ? { status: "degraded", detail: "console provider" }
         : { status: "up", detail: notifications.name };
 
+    // Geospatial driver (Workstream E). `manual` is a fully offline gazetteer;
+    // a live provider is not probed here because its failures already degrade
+    // to the offline estimate, so this reports which driver is active.
+    components.maps =
+      env.GEO_PROVIDER === "manual"
+        ? { status: "up", detail: "manual (offline gazetteer)" }
+        : { status: "up", detail: `${env.GEO_PROVIDER} provider` };
+
     // Durable job store (Workstream B). The request path does not depend on the
     // worker, so a backlog is "degraded" (visible, not fatal) while a store that
     // cannot be read is "down". A non-empty dead-letter set is a persistent
@@ -70,6 +78,14 @@ export async function healthRoutes(app: FastifyInstance) {
     } catch (err) {
       components.queue = { status: "down", detail: (err as Error).message };
     }
+
+    // Worker visibility. When the embedded worker is enabled the API drains the
+    // queue itself; when disabled a dedicated worker process is expected, which
+    // this probe cannot observe from the API — flagged "degraded" so it is
+    // visible rather than silently assumed healthy.
+    components.worker = env.JOBS_WORKER_ENABLED
+      ? { status: "up", detail: "embedded worker" }
+      : { status: "degraded", detail: "external worker (not observable from the API)" };
 
     const ready = Object.values(components).every((c) => c.status !== "down");
     return reply.status(ready ? 200 : 503).send({

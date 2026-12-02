@@ -19,6 +19,14 @@ const envSchema = z.object({
   WEB_PUBLIC_URL: z.string().url().default("http://localhost:3000"),
   CORS_ORIGINS: z.string().default("http://localhost:3000"),
 
+  // Reverse-proxy posture. Rate-limit keys and client IPs derive from
+  // X-Forwarded-For, which a client can forge unless it is set by a trusted hop.
+  // `false` when the API is directly internet-facing; `true` behind a single
+  // trusted load balancer; otherwise a comma-separated CIDR/IP allow-list that
+  // Fastify treats as the trusted hops. Defaults to `true` so the local dev
+  // proxy keeps working, but production should pin it to the real topology.
+  TRUST_PROXY: z.string().default("true"),
+
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
 
   // Object storage for uploaded photos, KYC documents & evidence (Workstream C).
@@ -72,6 +80,12 @@ const envSchema = z.object({
   PAYSTACK_SECRET_KEY: z.string().optional(),
   PAYSTACK_PUBLIC_KEY: z.string().optional(),
   PAYSTACK_WEBHOOK_SECRET: z.string().optional(),
+  /**
+   * Max bytes accepted on the public payment-webhook body. The provider posts
+   * small JSON payloads; a tight cap rejects oversized floods before parsing
+   * (the endpoint is unauthenticated and only signature-gated).
+   */
+  WEBHOOK_MAX_BYTES: z.coerce.number().int().positive().default(64 * 1024),
 
   // Financial dual control (Workstream F). A payout release or refund at or
   // above this amount (minor units) must be approved by a *different* user
@@ -138,6 +152,15 @@ export const isDeployed = isProduction || isStaging;
 export const corsOrigins = env.CORS_ORIGINS.split(",")
   .map((o) => o.trim())
   .filter(Boolean);
+
+/**
+ * Fastify `trustProxy` value. `true`/`false` map to booleans; anything else is
+ * passed through verbatim so a comma-separated CIDR/IP allow-list reaches
+ * Fastify unchanged. Pinning this to the real topology is what keeps
+ * X-Forwarded-For (and therefore rate-limit keys) unspoofable.
+ */
+export const trustProxy: boolean | string =
+  env.TRUST_PROXY === "true" ? true : env.TRUST_PROXY === "false" ? false : env.TRUST_PROXY;
 
 /**
  * Startup guard rails (Workstream A). In production every problem is fatal; in
@@ -214,6 +237,12 @@ if (env.ALERT_WEBHOOK_URL && !env.ALERT_WEBHOOK_SECRET) {
 // "feature off" warning rather than a hole.
 if (!env.SMS_WEBHOOK_SECRET) {
   warnings.push("SMS_WEBHOOK_SECRET is unset; the inbound SMS check-in webhook is disabled");
+}
+// Reverse-proxy posture: trusting every hop lets a client forge its own IP and
+// therefore its rate-limit bucket. Fine behind exactly one trusted LB; surfaced
+// so an operator pins it to the real topology.
+if (isProduction && env.TRUST_PROXY === "true") {
+  warnings.push("TRUST_PROXY=true trusts every hop; pin it to the real load balancer / CIDR set");
 }
 
 if (warnings.length > 0) {

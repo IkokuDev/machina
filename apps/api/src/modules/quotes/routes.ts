@@ -3,6 +3,7 @@ import { badRequest, notFound } from "@abuja/shared";
 import { jsonSafe } from "../../lib/json.js";
 import { parseOrThrow } from "../../lib/http.js";
 import { findConflicts } from "../../lib/availability.js";
+import { cursorArgs, cursorPaginationSchema, toCursorPage } from "../../lib/pagination.js";
 import { createQuoteSchema, createHoldSchema, releaseHoldSchema, updateQuoteSchema } from "./schemas.js";
 import {
   createHold,
@@ -106,12 +107,14 @@ export async function quoteRoutes(app: FastifyInstance) {
 
   app.get("/v1/quotes", { preHandler: app.requirePermission("quote:read") }, async (request, reply) => {
     const auth = request.auth!;
-    const quotes = await app.prisma.quoteSession.findMany({
+    const query = parseOrThrow(cursorPaginationSchema, request.query);
+    const rows = await app.prisma.quoteSession.findMany({
       where: auth.isPlatformStaff ? undefined : { customerUserId: auth.userId },
-      orderBy: { updatedAt: "desc" },
-      take: 50,
+      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      ...cursorArgs(query),
     });
-    return reply.send(jsonSafe({ items: quotes }));
+    const { items, nextCursor } = toCursorPage(rows, query.limit);
+    return reply.send(jsonSafe({ items, nextCursor }));
   });
 
   app.get("/v1/quotes/:id", { preHandler: app.requirePermission("quote:read") }, async (request, reply) => {
@@ -167,7 +170,7 @@ export async function quoteRoutes(app: FastifyInstance) {
 
   app.get(
     "/v1/quotes/:id/availability",
-    { preHandler: app.requirePermission("availability:read") },
+    { preHandler: app.requirePermission("availability:read"), config: { rateLimit: { max: 120, timeWindow: "1 minute" } } },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const quote = await loadQuote(app, request.auth!, id);
@@ -210,11 +213,13 @@ export async function quoteRoutes(app: FastifyInstance) {
 
   // Convenience: the current customer's active quotes, newest first.
   app.get("/v1/quotes/mine/active", { preHandler: app.requirePermission("quote:read") }, async (request, reply) => {
-    const quotes = await app.prisma.quoteSession.findMany({
+    const query = parseOrThrow(cursorPaginationSchema, request.query);
+    const rows = await app.prisma.quoteSession.findMany({
       where: { customerUserId: request.auth!.userId, status: { in: ["DRAFT", "QUOTED", "HOLD_CREATED"] } },
-      orderBy: { updatedAt: "desc" },
-      take: 20,
+      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      ...cursorArgs(query),
     });
-    return reply.send(jsonSafe({ items: quotes }));
+    const { items, nextCursor } = toCursorPage(rows, query.limit);
+    return reply.send(jsonSafe({ items, nextCursor }));
   });
 }

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { createTtlCache, type TtlCache } from "./cache.js";
 
 /**
  * A frozen view of the pricing/policy rules a quote or booking was priced under.
@@ -21,12 +22,7 @@ async function buildSnapshot(
   return { ...meta, values };
 }
 
-/**
- * Resolve the active policy set for a city. Falls back to the platform-wide
- * PolicyKey defaults if no active set exists, so a freshly configured city is
- * still quotable.
- */
-export async function resolvePolicy(app: FastifyInstance, cityId: string): Promise<PolicySnapshot> {
+async function loadPolicy(app: FastifyInstance, cityId: string): Promise<PolicySnapshot> {
   const set = await app.prisma.policySet.findFirst({
     where: { cityId, status: "ACTIVE" },
     orderBy: { version: "desc" },
@@ -46,6 +42,34 @@ export async function resolvePolicy(app: FastifyInstance, cityId: string): Promi
     keys.map((k) => ({ key: k.key, valueJson: k.defaultValueJson })),
     { policySetId: null, version: null, currencyCode: "NGN" },
   );
+}
+
+/**
+ * Policy snapshots are re-read on every quote/booking recompute. They are
+ * low-churn (a published pricing rule change is rare), so they are cached per
+ * app instance for a short window (Workstream L). The cache is keyed by the
+ * Fastify app so tests that build several isolated instances never share state,
+ * and the short TTL bounds how long a stale rule can influence a price.
+ */
+const POLICY_TTL_MS = 15_000;
+const policyCaches = new WeakMap<FastifyInstance, TtlCache<PolicySnapshot>>();
+
+function policyCacheFor(app: FastifyInstance): TtlCache<PolicySnapshot> {
+  let cache = policyCaches.get(app);
+  if (!cache) {
+    cache = createTtlCache((cityId) => loadPolicy(app, cityId), POLICY_TTL_MS);
+    policyCaches.set(app, cache);
+  }
+  return cache;
+}
+
+/**
+ * Resolve the active policy set for a city. Falls back to the platform-wide
+ * PolicyKey defaults if no active set exists, so a freshly configured city is
+ * still quotable.
+ */
+export async function resolvePolicy(app: FastifyInstance, cityId: string): Promise<PolicySnapshot> {
+  return policyCacheFor(app).get(cityId);
 }
 
 export function num(p: PolicySnapshot, key: string, fallback: number): number {

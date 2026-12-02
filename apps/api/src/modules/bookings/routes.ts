@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { forbidden, notFound } from "@abuja/shared";
 import { jsonSafe } from "../../lib/json.js";
 import { parseOrThrow } from "../../lib/http.js";
+import { cursorArgs, cursorPaginationSchema, toCursorPage } from "../../lib/pagination.js";
 import type { BookingStatus } from "@abuja/shared";
 import { createBookingSchema, cancelBookingSchema, overrideBookingSchema, participantDecisionSchema } from "./schemas.js";
 import { createBookingFromQuote, loadBooking, resolveParticipant, transitionBooking } from "./service.js";
@@ -104,14 +105,16 @@ export async function bookingRoutes(app: FastifyInstance) {
 
   app.get("/v1/bookings", { preHandler: app.requirePermission("booking:read") }, async (request, reply) => {
     const auth = request.auth!;
+    const query = parseOrThrow(cursorPaginationSchema, request.query);
     const bookings = await app.prisma.booking.findMany({
       where: auth.isPlatformStaff ? undefined : { customerUserId: auth.userId },
-      orderBy: { createdAt: "desc" },
-      take: 50,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...cursorArgs(query),
     });
+    const page = toCursorPage(bookings, query.limit);
     return reply.send(
       jsonSafe({
-        items: bookings.map((b) => ({
+        items: page.items.map((b) => ({
           id: b.id,
           reference: b.reference,
           status: b.status,
@@ -120,6 +123,7 @@ export async function bookingRoutes(app: FastifyInstance) {
           customerTotalMinor: b.customerTotalMinor,
           createdAt: b.createdAt,
         })),
+        nextCursor: page.nextCursor,
       }),
     );
   });

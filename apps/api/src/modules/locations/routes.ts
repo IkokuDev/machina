@@ -3,6 +3,8 @@ import { z } from "zod";
 import { notFound } from "@abuja/shared";
 import { jsonSafe } from "../../lib/json.js";
 import { parseOrThrow } from "../../lib/http.js";
+import { createTtlCache } from "../../lib/cache.js";
+import { cursorArgs, cursorPaginationSchema, toCursorPage } from "../../lib/pagination.js";
 import type { AuthContext } from "../../plugins/auth.js";
 import { geocodeAddress, resolveServiceAreaMembership, routeDistance, searchPlaces } from "./service.js";
 
@@ -47,28 +49,32 @@ async function resolveCityId(app: FastifyInstance, cityCode: string): Promise<st
 }
 
 export async function locationRoutes(app: FastifyInstance) {
-  app.get("/v1/locations/cities", async (_request, reply) => {
+  // Reference data (cities, corridors, distance zones, operating hours) is
+  // seed-owned and only changes by a data operation, so it is safe to serve a
+  // few seconds stale. This keeps the configurator's territory lookups off the
+  // database on every render (Workstream L).
+  const REFERENCE_TTL_MS = 60_000;
+
+  const citiesCache = createTtlCache(async () => {
     const cities = await app.prisma.city.findMany({
       where: { isActive: true },
       include: { region: { include: { country: true } } },
       orderBy: { name: "asc" },
     });
-    return reply.send({
-      items: cities.map((c) => ({
-        id: c.id,
-        code: c.code,
-        name: c.name,
-        currencyCode: c.currencyCode,
-        timeZoneCode: c.timeZoneCode,
-        region: { code: c.region.code, name: c.region.name },
-        country: { code: c.region.country.code, name: c.region.country.name },
-      })),
-    });
-  });
+    return cities.map((c) => ({
+      id: c.id,
+      code: c.code,
+      name: c.name,
+      currencyCode: c.currencyCode,
+      timeZoneCode: c.timeZoneCode,
+      region: { code: c.region.code, name: c.region.name },
+      country: { code: c.region.country.code, name: c.region.country.name },
+    }));
+  }, REFERENCE_TTL_MS);
 
-  app.get<{ Params: { code: string } }>("/v1/locations/cities/:code", async (request, reply) => {
+  const cityDetailCache = createTtlCache(async (code: string) => {
     const city = await app.prisma.city.findFirst({
-      where: { code: request.params.code, isActive: true },
+      where: { code, isActive: true },
       include: {
         region: { include: { country: true } },
         serviceAreas: { where: { isActive: true }, orderBy: { name: "asc" } },
@@ -77,9 +83,9 @@ export async function locationRoutes(app: FastifyInstance) {
         operatingHours: { orderBy: { dayOfWeek: "asc" } },
       },
     });
-    if (!city) throw notFound(`City ${request.params.code} not found`);
+    if (!city) throw notFound(`City ${code} not found`);
 
-    return reply.send({
+    return {
       id: city.id,
       code: city.code,
       name: city.name,
@@ -111,7 +117,15 @@ export async function locationRoutes(app: FastifyInstance) {
         closeMinute: o.closeMinute,
         isClosed: o.isClosed,
       })),
-    });
+    };
+  }, REFERENCE_TTL_MS);
+
+  app.get("/v1/locations/cities", async (_request, reply) => {
+    return reply.send({ items: await citiesCache.get("active") });
+  });
+
+  app.get<{ Params: { code: string } }>("/v1/locations/cities/:code", async (request, reply) => {
+    return reply.send(await cityDetailCache.get(request.params.code));
   });
 
   app.get<{ Params: { code: string } }>(
@@ -252,14 +266,16 @@ export async function locationRoutes(app: FastifyInstance) {
   /** The caller's pinned sites. */
   app.get("/v1/sites", { preHandler: app.requirePermission("location:read") }, async (request, reply) => {
     const auth: AuthContext = request.auth!;
+    const query = parseOrThrow(cursorPaginationSchema, request.query);
     const where = auth.isPlatformStaff
       ? {}
       : { OR: [{ createdById: auth.userId }, ...(auth.organisationIds.length ? [{ organisationId: { in: auth.organisationIds } }] : [])] };
-    const sites = await app.prisma.siteLocation.findMany({
+    const rows = await app.prisma.siteLocation.findMany({
       where: { isActive: true, ...where },
-      orderBy: { createdAt: "desc" },
-      take: 50,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...cursorArgs(query),
     });
-    return reply.send(jsonSafe({ items: sites }));
+    const { items, nextCursor } = toCursorPage(rows, query.limit);
+    return reply.send(jsonSafe({ items, nextCursor }));
   });
 }

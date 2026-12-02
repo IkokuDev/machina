@@ -3,6 +3,7 @@ import { z } from "zod";
 import { badRequest, conflict, forbidden, notFound } from "@abuja/shared";
 import { jsonSafe } from "../../lib/json.js";
 import { parseOrThrow } from "../../lib/http.js";
+import { cursorArgs, cursorPaginationSchema, toCursorPage } from "../../lib/pagination.js";
 import { normalisePhone } from "../../lib/crypto.js";
 import { assertMachineAccess, assertSupplierAccess } from "../../lib/tenancy.js";
 import { createMachine, listVerificationQueue, publishMachine } from "./service.js";
@@ -80,16 +81,18 @@ export async function supplyRoutes(app: FastifyInstance) {
     { preHandler: app.requirePermission("supplier:read") },
     async (request, reply) => {
       const auth = request.auth!;
+      const query = parseOrThrow(cursorPaginationSchema, request.query);
       const suppliers = await app.prisma.supplierProfile.findMany({
         where: auth.isPlatformStaff ? undefined : { organisationId: { in: auth.organisationIds } },
         include: {
           organisation: { select: { name: true } },
           _count: { select: { machines: true, operatorProfiles: true, lowbedVehicles: true, technicianProfiles: true } },
         },
-        orderBy: { createdAt: "desc" },
-        take: 100,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        ...cursorArgs(query),
       });
-      return reply.send(jsonSafe({ items: suppliers }));
+      const page = toCursorPage(suppliers, query.limit);
+      return reply.send(jsonSafe({ items: page.items, nextCursor: page.nextCursor }));
     },
   );
 
@@ -265,6 +268,7 @@ export async function supplyRoutes(app: FastifyInstance) {
     { preHandler: app.requirePermission("machine:read") },
     async (request, reply) => {
       const auth = request.auth!;
+      const query = parseOrThrow(cursorPaginationSchema, request.query);
       const machines = await app.prisma.machine.findMany({
         where: auth.isPlatformStaff ? undefined : { supplierProfile: { organisationId: { in: auth.organisationIds } } },
         include: {
@@ -273,10 +277,11 @@ export async function supplyRoutes(app: FastifyInstance) {
           rateCards: { orderBy: { effectiveFrom: "desc" }, take: 1 },
           _count: { select: { availabilityBlocks: true } },
         },
-        orderBy: { createdAt: "desc" },
-        take: 100,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        ...cursorArgs(query),
       });
-      return reply.send(jsonSafe({ items: machines }));
+      const page = toCursorPage(machines, query.limit);
+      return reply.send(jsonSafe({ items: page.items, nextCursor: page.nextCursor }));
     },
   );
 
@@ -500,6 +505,7 @@ export async function supplyRoutes(app: FastifyInstance) {
     { preHandler: app.requirePermission("operator:read") },
     async (request, reply) => {
       const auth = request.auth!;
+      const query = parseOrThrow(cursorPaginationSchema, request.query);
       const operators = await app.prisma.operatorProfile.findMany({
         where: auth.isPlatformStaff
           ? undefined
@@ -508,10 +514,11 @@ export async function supplyRoutes(app: FastifyInstance) {
           rates: { orderBy: { effectiveFrom: "desc" }, take: 1 },
           competencies: { include: { class: { select: { code: true, name: true } } } },
         },
-        orderBy: { createdAt: "desc" },
-        take: 100,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        ...cursorArgs(query),
       });
-      return reply.send(jsonSafe({ items: operators }));
+      const page = toCursorPage(operators, query.limit);
+      return reply.send(jsonSafe({ items: page.items, nextCursor: page.nextCursor }));
     },
   );
 
@@ -601,13 +608,15 @@ export async function supplyRoutes(app: FastifyInstance) {
     { preHandler: app.requirePermission("lowbed:read") },
     async (request, reply) => {
       const auth = request.auth!;
+      const query = parseOrThrow(cursorPaginationSchema, request.query);
       const lowbeds = await app.prisma.lowbedVehicle.findMany({
         where: auth.isPlatformStaff ? undefined : { supplierProfile: { organisationId: { in: auth.organisationIds } } },
         include: { rates: { orderBy: { effectiveFrom: "desc" }, take: 1 } },
-        orderBy: { createdAt: "desc" },
-        take: 100,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        ...cursorArgs(query),
       });
-      return reply.send(jsonSafe({ items: lowbeds }));
+      const page = toCursorPage(lowbeds, query.limit);
+      return reply.send(jsonSafe({ items: page.items, nextCursor: page.nextCursor }));
     },
   );
 
@@ -698,12 +707,14 @@ export async function supplyRoutes(app: FastifyInstance) {
     { preHandler: app.requirePermission("technician:read") },
     async (request, reply) => {
       const auth = request.auth!;
+      const query = parseOrThrow(cursorPaginationSchema, request.query);
       const technicians = await app.prisma.technicianProfile.findMany({
         where: auth.isPlatformStaff ? undefined : { supplierProfile: { organisationId: { in: auth.organisationIds } } },
-        orderBy: { createdAt: "desc" },
-        take: 100,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        ...cursorArgs(query),
       });
-      return reply.send(jsonSafe({ items: technicians }));
+      const page = toCursorPage(technicians, query.limit);
+      return reply.send(jsonSafe({ items: page.items, nextCursor: page.nextCursor }));
     },
   );
 }

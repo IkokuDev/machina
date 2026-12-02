@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { jsonSafe } from "../../lib/json.js";
 import { parseOrThrow } from "../../lib/http.js";
+import { cursorArgs, cursorPaginationSchema, toCursorPage } from "../../lib/pagination.js";
 
 /**
  * Public supply directory (brief §3). The customer configurator picks the
@@ -10,17 +11,15 @@ import { parseOrThrow } from "../../lib/http.js";
  * bundle. Only verified supply is ever exposed.
  */
 
-const operatorQuery = z.object({
+const operatorQuery = cursorPaginationSchema.extend({
   cityCode: z.string().optional(),
   categoryCode: z.string().optional(),
   classCode: z.string().optional(),
-  limit: z.coerce.number().int().min(1).max(50).default(20),
 });
 
-const lowbedQuery = z.object({
+const lowbedQuery = cursorPaginationSchema.extend({
   cityCode: z.string().optional(),
   minPayloadTons: z.coerce.number().positive().optional(),
-  limit: z.coerce.number().int().min(1).max(50).default(20),
 });
 
 export async function directoryRoutes(app: FastifyInstance) {
@@ -30,7 +29,7 @@ export async function directoryRoutes(app: FastifyInstance) {
     let cityId: string | undefined;
     if (query.cityCode) {
       const city = await app.prisma.city.findFirst({ where: { code: query.cityCode }, select: { id: true } });
-      if (!city) return reply.send({ items: [] });
+      if (!city) return reply.send({ items: [], nextCursor: null });
       cityId = city.id;
     }
 
@@ -50,13 +49,14 @@ export async function directoryRoutes(app: FastifyInstance) {
         serviceAreas: { include: { serviceArea: { select: { code: true, name: true } } } },
         supplierProfile: { select: { displayName: true } },
       },
-      orderBy: { createdAt: "desc" },
-      take: query.limit,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...cursorArgs(query),
     });
+    const page = toCursorPage(operators, query.limit);
 
     return reply.send(
       jsonSafe({
-        items: operators.map((o) => ({
+        items: page.items.map((o) => ({
           id: o.id,
           fullName: o.fullName,
           status: o.status,
@@ -66,6 +66,7 @@ export async function directoryRoutes(app: FastifyInstance) {
           competencies: o.competencies.map((c) => ({ code: c.class.code, name: c.class.name })),
           serviceAreas: o.serviceAreas.map((s) => ({ code: s.serviceArea.code, name: s.serviceArea.name })),
         })),
+        nextCursor: page.nextCursor,
       }),
     );
   });
@@ -76,7 +77,7 @@ export async function directoryRoutes(app: FastifyInstance) {
     let cityId: string | undefined;
     if (query.cityCode) {
       const city = await app.prisma.city.findFirst({ where: { code: query.cityCode }, select: { id: true } });
-      if (!city) return reply.send({ items: [] });
+      if (!city) return reply.send({ items: [], nextCursor: null });
       cityId = city.id;
     }
 
@@ -91,13 +92,14 @@ export async function directoryRoutes(app: FastifyInstance) {
         supplierProfile: { select: { displayName: true } },
         rates: { where: { effectiveTo: null }, orderBy: { effectiveFrom: "desc" }, take: 1 },
       },
-      orderBy: { createdAt: "desc" },
-      take: query.limit,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...cursorArgs(query),
     });
+    const page = toCursorPage(lowbeds, query.limit);
 
     // Fall back to the city-wide card (lowbedVehicleId = null) for trucks that
     // quote by corridor rather than per vehicle, so a rate is still shown.
-    const missingCityIds = [...new Set(lowbeds.filter((l) => l.rates.length === 0 && l.primaryCityId).map((l) => l.primaryCityId!))];
+    const missingCityIds = [...new Set(page.items.filter((l) => l.rates.length === 0 && l.primaryCityId).map((l) => l.primaryCityId!))];
     const cityCards = missingCityIds.length
       ? await app.prisma.lowbedRateCard.findMany({
           where: { lowbedVehicleId: null, effectiveTo: null, cityId: { in: missingCityIds } },
@@ -109,7 +111,7 @@ export async function directoryRoutes(app: FastifyInstance) {
 
     return reply.send(
       jsonSafe({
-        items: lowbeds.map((l) => {
+        items: page.items.map((l) => {
           const rate = l.rates[0] ?? (l.primaryCityId ? cityCardByCity.get(l.primaryCityId) : undefined) ?? null;
           return {
             id: l.id,
@@ -121,6 +123,7 @@ export async function directoryRoutes(app: FastifyInstance) {
             currencyCode: rate?.currencyCode ?? "NGN",
           };
         }),
+        nextCursor: page.nextCursor,
       }),
     );
   });

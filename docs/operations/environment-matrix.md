@@ -32,6 +32,8 @@ missing configuration makes the process **exit(1)** before serving traffic.
 | `OTP_DEV_ECHO` | `true` | `false` | `false` |
 | `API_PUBLIC_URL` | `http://localhost:4000` | `https://api.staging.<domain>` | `https://api.<domain>` |
 | `CORS_ORIGINS` | `http://localhost:3000` | staging web origin | production web origin(s) |
+| `TRUST_PROXY` | `true` | LB CIDR/IP list | LB CIDR/IP list (pin to topology) |
+| `WEBHOOK_MAX_BYTES` | `65536` | `65536` | `65536` |
 | `LOG_LEVEL` | `debug` | `info` | `info` |
 
 ## Startup guard rails (fatal in production)
@@ -65,6 +67,8 @@ Surfaced loudly at boot but never block a pilot:
 - `SMS_WEBHOOK_SECRET` unset — the inbound SMS check-in webhook (`POST
   /webhooks/sms`) refuses all traffic (HTTP 412) until a secret is configured
   (Workstream J).
+- `TRUST_PROXY=true` in production — trusts every hop, so a client can forge its
+  own IP and its rate-limit bucket. Pin it to the real load balancer / CIDR set.
 
 See [observability.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/observability.md)
 and [offline-and-sms.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/offline-and-sms.md).
