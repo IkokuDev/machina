@@ -80,6 +80,60 @@ async function markMilestone(
   });
 }
 
+/** Create or refresh the most recent PDI order for a booking. */
+async function upsertPdiOrder(
+  app: FastifyInstance,
+  booking: { id: string; technicianProfileId: string | null; startAt: Date },
+  input: { technicianProfileId?: string; scheduledAt?: Date },
+) {
+  const existing = await app.prisma.pDIOrder.findFirst({
+    where: { bookingId: booking.id },
+    orderBy: { createdAt: "desc" },
+  });
+  return existing
+    ? app.prisma.pDIOrder.update({
+        where: { id: existing.id },
+        data: {
+          technicianProfileId: input.technicianProfileId ?? existing.technicianProfileId,
+          scheduledAt: input.scheduledAt ?? existing.scheduledAt,
+          status: "SCHEDULED",
+        },
+      })
+    : app.prisma.pDIOrder.create({
+        data: {
+          bookingId: booking.id,
+          technicianProfileId: input.technicianProfileId ?? booking.technicianProfileId,
+          scheduledAt: input.scheduledAt ?? booking.startAt,
+          status: "SCHEDULED",
+        },
+      });
+}
+
+/** Notify the assigned technician that a PDI is scheduled (no-op without a phone). */
+async function notifyPdiScheduled(
+  app: FastifyInstance,
+  booking: { id: string; reference: string },
+  order: { id: string; technicianProfileId: string | null },
+) {
+  if (!order.technicianProfileId) return;
+  const tech = await app.prisma.technicianProfile.findUnique({ where: { id: order.technicianProfileId } });
+  if (!tech?.phoneE164) return;
+  const template = await app.prisma.notificationTemplate.findUnique({
+    where: { key_channel: { key: "pdi.scheduled", channel: "WHATSAPP" } },
+  });
+  await dispatchNotification(app, {
+    channel: "WHATSAPP",
+    to: tech.phoneE164,
+    body: renderTemplate(template?.body ?? "PDI for booking {{reference}} scheduled. Complete the checklist: {{link}}", {
+      reference: booking.reference,
+      link: `${env.WEB_PUBLIC_URL}/pdi/${order.id}`,
+    }),
+    templateKey: "pdi.scheduled",
+    relatedType: "Booking",
+    relatedId: booking.id,
+  });
+}
+
 /** Schedule (or re-schedule) the pre-delivery inspection for a paid booking. */
 export async function schedulePdi(
   app: FastifyInstance,
@@ -92,49 +146,13 @@ export async function schedulePdi(
     throw conflict(`A ${booking.status} booking cannot be scheduled for PDI`);
   }
 
-  const existing = await app.prisma.pDIOrder.findFirst({ where: { bookingId }, orderBy: { createdAt: "desc" } });
-  const order = existing
-    ? await app.prisma.pDIOrder.update({
-        where: { id: existing.id },
-        data: {
-          technicianProfileId: input.technicianProfileId ?? existing.technicianProfileId,
-          scheduledAt: input.scheduledAt ?? existing.scheduledAt,
-          status: "SCHEDULED",
-        },
-      })
-    : await app.prisma.pDIOrder.create({
-        data: {
-          bookingId,
-          technicianProfileId: input.technicianProfileId ?? booking.technicianProfileId,
-          scheduledAt: input.scheduledAt ?? booking.startAt,
-          status: "SCHEDULED",
-        },
-      });
+  const order = await upsertPdiOrder(app, booking, input);
 
   if (booking.status === "PAID") {
     await transitionBooking(app, elevated(auth), bookingId, "PDI_PENDING", { reason: "PDI scheduled" });
   }
   await markMilestone(app, bookingId, "PDI_SCHEDULED", { completedById: auth.userId, occurredAt: input.scheduledAt });
-
-  if (order.technicianProfileId) {
-    const tech = await app.prisma.technicianProfile.findUnique({ where: { id: order.technicianProfileId } });
-    if (tech?.phoneE164) {
-      const template = await app.prisma.notificationTemplate.findUnique({
-        where: { key_channel: { key: "pdi.scheduled", channel: "WHATSAPP" } },
-      });
-      await dispatchNotification(app, {
-        channel: "WHATSAPP",
-        to: tech.phoneE164,
-        body: renderTemplate(template?.body ?? "PDI for booking {{reference}} scheduled. Complete the checklist: {{link}}", {
-          reference: booking.reference,
-          link: `${env.WEB_PUBLIC_URL}/pdi/${order.id}`,
-        }),
-        templateKey: "pdi.scheduled",
-        relatedType: "Booking",
-        relatedId: bookingId,
-      });
-    }
-  }
+  await notifyPdiScheduled(app, booking, order);
 
   await app.audit.record({
     actorUserId: auth.userId,
@@ -142,6 +160,106 @@ export async function schedulePdi(
     entityType: "PDIOrder",
     entityId: order.id,
     after: { bookingId, technicianProfileId: order.technicianProfileId, scheduledAt: order.scheduledAt },
+  });
+
+  return order;
+}
+
+/**
+ * Automatically raise the pre-delivery inspection for a booking whose policy
+ * (or the customer's quote) requires one, and move it into PDI_PENDING. Called
+ * the moment payment settles (brief §4): a `pdiRequired` flag on its own is not
+ * enough, because an inspection that is never created is an inspection that
+ * never happens. Idempotent — a booking that already carries a PDI order is
+ * left untouched, so a replayed webhook cannot create a second inspection.
+ */
+export async function ensureRequiredPdi(
+  app: FastifyInstance,
+  bookingId: string,
+  opts: { reason?: string } = {},
+) {
+  const booking = await app.prisma.booking.findUnique({ where: { id: bookingId } });
+  if (!booking || !booking.pdiRequired) return null;
+
+  const existing = await app.prisma.pDIOrder.findFirst({ where: { bookingId } });
+  if (existing) return existing;
+
+  const order = await upsertPdiOrder(app, booking, {});
+  await markMilestone(app, bookingId, "PDI_SCHEDULED", { occurredAt: booking.startAt });
+  if (booking.status === "PAID") {
+    await transitionBooking(app, null, bookingId, "PDI_PENDING", {
+      reason: opts.reason ?? "pre-delivery inspection required by policy",
+    });
+  }
+  await notifyPdiScheduled(app, booking, order);
+
+  await app.audit.record({
+    action: "pdi.auto_created",
+    entityType: "PDIOrder",
+    entityId: order.id,
+    after: { bookingId, technicianProfileId: order.technicianProfileId, reason: opts.reason ?? null },
+    sourceChannel: "SYSTEM",
+  });
+  await app.track.event({ event: "pdi_auto_created", cityId: booking.cityId, properties: { bookingId } });
+
+  return order;
+}
+
+/**
+ * Formally waive a required pre-delivery inspection (brief §4). A waiver is an
+ * *authorised* override: the reason and the approving user are recorded, the
+ * PDI order is marked WAIVED, and only then may the booking reach dispatch. A
+ * PDI-required booking can therefore never become dispatch-ready without either
+ * a passed inspection or this recorded override.
+ */
+export async function waivePdi(
+  app: FastifyInstance,
+  auth: AuthContext,
+  bookingId: string,
+  input: { reason: string },
+) {
+  const booking = await loadBooking(app, auth, bookingId);
+  if (!booking.pdiRequired) {
+    throw conflict("This booking does not require a pre-delivery inspection");
+  }
+
+  const existing = await app.prisma.pDIOrder.findFirst({
+    where: { bookingId },
+    orderBy: { createdAt: "desc" },
+  });
+  const waiver = {
+    status: "WAIVED" as const,
+    waiverReason: input.reason,
+    approvedById: auth.userId,
+    completedAt: new Date(),
+  };
+  const order = existing
+    ? await app.prisma.pDIOrder.update({ where: { id: existing.id }, data: waiver })
+    : await app.prisma.pDIOrder.create({ data: { bookingId, scheduledAt: booking.startAt, ...waiver } });
+
+  await markMilestone(app, bookingId, "PDI_PASSED", {
+    completedById: auth.userId,
+    notes: `PDI waived: ${input.reason}`,
+  });
+  if (booking.status === "PDI_PENDING") {
+    await transitionBooking(app, elevated(auth), bookingId, "DISPATCH_READY", {
+      reason: `PDI waived: ${input.reason}`,
+      override: true,
+    });
+  }
+
+  await app.audit.record({
+    actorUserId: auth.userId,
+    action: "pdi.waived",
+    entityType: "PDIOrder",
+    entityId: order.id,
+    after: { bookingId, reason: input.reason, approvedById: auth.userId },
+  });
+  await app.track.event({
+    event: "pdi_waived",
+    actorUserId: auth.userId,
+    cityId: booking.cityId,
+    properties: { bookingId, reason: input.reason },
   });
 
   return order;

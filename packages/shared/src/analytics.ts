@@ -15,6 +15,8 @@ export const ANALYTICS_EVENTS = [
   "booking_paid",
   "pdi_passed",
   "pdi_failed",
+  "pdi_auto_created",
+  "pdi_waived",
   "dispatch_milestone_completed",
   "daily_check_in_submitted",
   "check_in_sync_batch",

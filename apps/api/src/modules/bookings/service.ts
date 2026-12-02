@@ -137,6 +137,7 @@ export async function createBookingFromQuote(app: FastifyInstance, auth: AuthCon
       rentalDays: pricing.rentalDays,
       fuelMode: quote.fuelMode ?? "DRY",
       status: "PENDING_CONFIRMATION",
+      pdiRequired: control.pdiRequired || Boolean(quote.includePdi),
       currencyCode: (pricing.meta.currencyCode as string) ?? "NGN",
       policySetId: (pricing.meta.policySetId as string | null) ?? null,
       policyVersion: (pricing.meta.policyVersion as string | null) ?? null,
@@ -364,6 +365,21 @@ export async function transitionBooking(
   }
 
   if (booking.status === toStatus) return booking;
+
+  // A pre-delivery inspection that policy requires must pass — or be formally
+  // waived by an authorised user — before a booking can become dispatch-ready
+  // (brief §4). The stored `pdiRequired` flag is not itself a control; this is.
+  if (toStatus === "DISPATCH_READY" && booking.pdiRequired) {
+    const cleared = await app.prisma.pDIOrder.findFirst({
+      where: { bookingId, status: { in: ["PASSED", "WAIVED"] } },
+    });
+    if (!cleared) {
+      throw conflict(
+        "This booking requires a pre-delivery inspection: it cannot become dispatch-ready until the PDI has passed or been formally waived.",
+      );
+    }
+  }
+
   assertTransition(BOOKING_TRANSITIONS, booking.status as BookingStatus, toStatus);
 
   const timestamps: Record<string, Date> = {};

@@ -1136,6 +1136,11 @@ model Booking {
   fuelMode           FuelMode
   status             BookingStatus @default(PENDING_CONFIRMATION)
 
+  /// Set when policy (or the customer's quote) requires a pre-delivery
+  /// inspection. A required PDI must pass — or be waived by an authorised
+  /// override — before the booking can reach DISPATCH_READY (brief §4).
+  pdiRequired        Boolean       @default(false)
+
   currencyCode       String
   policySetId        String?
   policyVersion      String?

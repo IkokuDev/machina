@@ -7,6 +7,7 @@ import type { AuthContext } from "../../plugins/auth.js";
 import { postLedger, ledgerBalanceMinor } from "../../lib/ledger.js";
 import { invoiceNumber } from "../../lib/reference.js";
 import { transitionBooking } from "../bookings/service.js";
+import { ensureRequiredPdi } from "../operations/service.js";
 
 type Snapshot = {
   lines?: { code: string; label: string; quantity: number; amountMinor: string }[];
@@ -175,6 +176,12 @@ export async function applyPaymentSuccess(
   if (booking.status === "AWAITING_PAYMENT") {
     await transitionBooking(app, null, booking.id, "PAID", { reason: "payment captured" });
   }
+
+  // Forced PDI (brief §4): when policy (or the customer's quote) requires a
+  // pre-delivery inspection, raise the PDI order and move the booking into
+  // PDI_PENDING the moment it is paid — the inspection must exist, not merely
+  // be flagged. Idempotent, so a replayed webhook cannot create a second one.
+  await ensureRequiredPdi(app, booking.id, { reason: "policy requires a pre-delivery inspection" });
 
   await issueInvoice(app, booking.id);
   await createPayoutsForBooking(app, booking.id);

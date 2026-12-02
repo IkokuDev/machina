@@ -9,6 +9,7 @@ import { MILESTONE_STEPS, type MilestoneStep } from "../bookings/service.js";
 import {
   pdiRequestSchema,
   pdiSubmitSchema,
+  pdiWaiveSchema,
   milestoneCompleteSchema,
   dailyCheckInSchema,
   syncCheckInsSchema,
@@ -29,6 +30,7 @@ import {
   schedulePdi,
   submitPdi,
   syncDailyCheckIns,
+  waivePdi,
 } from "./service.js";
 
 interface SmsWebhookBody {
@@ -82,6 +84,15 @@ export async function operationsRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
     const input = parseOrThrow(pdiSubmitSchema, request.body);
     const order = await submitPdi(app, request.auth!, id, input);
+    return reply.send(jsonSafe(order));
+  });
+
+  // Authorised waiver of a policy-required inspection (brief §4). A PDI-required
+  // booking can only reach dispatch with a passed PDI or this recorded override.
+  app.post("/v1/bookings/:id/pdi/waive", { preHandler: app.requirePermission("pdi:assign") }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const input = parseOrThrow(pdiWaiveSchema, request.body);
+    const order = await waivePdi(app, request.auth!, id, input);
     return reply.send(jsonSafe(order));
   });
 

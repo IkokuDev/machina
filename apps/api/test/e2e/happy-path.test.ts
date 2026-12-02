@@ -217,8 +217,15 @@ test("supplier onboarding → configuration → hold → booking → confirm →
     200,
     "read booking after payment",
   );
-  assert.equal(paid.status, "PAID");
+  // The quote included PDI, so payment automatically raises the inspection and
+  // moves the booking into PDI_PENDING (brief §4) rather than leaving it PAID.
+  assert.equal(paid.status, "PDI_PENDING");
   assert.ok(paid.invoices.length >= 1, "an invoice must be issued on payment");
+
+  // The forced PDI order must exist without anyone scheduling it by hand.
+  const autoPdi = await app().prisma.pDIOrder.findFirst({ where: { bookingId } });
+  assert.ok(autoPdi, "a PDI-required booking must have its inspection auto-created on payment");
+  assert.equal(autoPdi.status, "SCHEDULED");
 
   const ledgerAfterPay = expect(
     await app().inject({ method: "GET", url: `/v1/bookings/${bookingId}/ledger`, headers: auth(adminToken) }),
