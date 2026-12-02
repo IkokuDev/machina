@@ -1,6 +1,8 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { forbidden } from "@abuja/shared";
 import { jsonSafe } from "../../lib/json.js";
 import {
+  bookingUnitEconomics,
   financeDashboard,
   fulfilmentDashboard,
   operationsDashboard,
@@ -8,6 +10,7 @@ import {
   supplierScorecards,
   toCsv,
   type ReportRange,
+  type UnitEconomicsFilters,
 } from "./service.js";
 
 /** Parse optional ISO `from`/`to` query bounds into a report range. */
@@ -21,6 +24,33 @@ function parseRange(query: unknown): ReportRange {
 
 function wantsCsv(query: unknown): boolean {
   return ((query ?? {}) as { format?: string }).format === "csv";
+}
+
+/** Parse the optional filters for the booking-level unit-economics report (§5). */
+function parseUnitEconomicsFilters(query: unknown): UnitEconomicsFilters {
+  const q = (query ?? {}) as {
+    from?: string;
+    to?: string;
+    status?: string;
+    cityId?: string;
+    supplierProfileId?: string;
+    fixedOverheadMinor?: string;
+    limit?: string;
+  };
+  const filters: UnitEconomicsFilters = {};
+  if (q.from) filters.from = new Date(q.from);
+  if (q.to) filters.to = new Date(q.to);
+  if (q.status) filters.status = q.status;
+  if (q.cityId) filters.cityId = q.cityId;
+  if (q.supplierProfileId) filters.supplierProfileId = q.supplierProfileId;
+  if (q.fixedOverheadMinor && /^\d+$/.test(q.fixedOverheadMinor)) filters.fixedOverheadMinor = BigInt(q.fixedOverheadMinor);
+  if (q.limit && /^\d+$/.test(q.limit)) filters.limit = Number(q.limit);
+  return filters;
+}
+
+/** Unit economics exposes platform margins, so it is staff-only (not tenant admins). */
+async function platformStaffOnly(request: FastifyRequest) {
+  if (!request.auth?.isPlatformStaff) throw forbidden("Platform staff only");
 }
 
 /**
@@ -93,4 +123,42 @@ export async function reportingRoutes(app: FastifyInstance) {
     }
     return reply.send(jsonSafe(report));
   });
+
+  app.get(
+    "/v1/reports/unit-economics",
+    { preHandler: [app.requirePermission("report:read"), platformStaffOnly] },
+    async (request, reply) => {
+      const report = await bookingUnitEconomics(app, parseUnitEconomicsFilters(request.query));
+      if (wantsCsv(request.query)) {
+        return reply.type("text/csv").send(
+          toCsv(
+            report.items.map((r) => ({
+              bookingId: r.bookingId,
+              reference: r.reference,
+              status: r.status,
+              cityId: r.cityId,
+              supplierProfileId: r.supplierProfileId,
+              currencyCode: r.currencyCode,
+              completedAt: r.completedAt ? r.completedAt.toISOString() : "",
+              gmvMinor: r.gmvMinor.toString(),
+              platformRevenueMinor: r.platformRevenueMinor.toString(),
+              variableFulfilmentCostMinor: r.variableFulfilmentCostMinor.toString(),
+              variableOperatingCostMinor: r.variableOperatingCostMinor.toString(),
+              contributionProfitMinor: r.contributionProfitMinor.toString(),
+              fixedOverheadMinor: r.fixedOverheadMinor.toString(),
+              netOperatingPnlMinor: r.netOperatingPnlMinor.toString(),
+              takeRatePct: r.takeRatePct,
+              contributionMarginPct: r.contributionMarginPct,
+              supplierPayoutMinor: r.supplierPayoutMinor.toString(),
+              operatorPayoutMinor: r.operatorPayoutMinor.toString(),
+              lowbedPayoutMinor: r.lowbedPayoutMinor.toString(),
+              pdiPayoutMinor: r.pdiPayoutMinor.toString(),
+              refundMinor: r.refundMinor.toString(),
+            })),
+          ),
+        );
+      }
+      return reply.send(jsonSafe(report));
+    },
+  );
 }

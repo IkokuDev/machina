@@ -355,6 +355,287 @@ export async function reconciliationFindings(app: FastifyInstance) {
   return { generatedAt: new Date(), findings };
 }
 
+// --- Booking-level unit economics (brief §5) ------------------------------
+
+/**
+ * Named cost assumptions for the unit-economics report. These are modelling
+ * parameters — clearly named and auditable, never silently applied — and must
+ * be confirmed against the signed provider contract before the figures are used
+ * for anything but internal analysis (same pattern as `DIGEST_ASSUMPTIONS`).
+ */
+export const UNIT_ECONOMICS_ASSUMPTIONS = {
+  /** Payment processing: percentage of the customer charge. */
+  paymentProcessingPct: 1.5,
+  /** Payment processing: fixed fee per settled payment (minor units / kobo). */
+  paymentProcessingFixedMinor: 10_000n,
+  /** Payment processing: per-transaction cap on the combined fee (kobo). */
+  paymentProcessingCapMinor: 200_000n,
+} as const;
+
+/** Human-readable meaning of every line, shipped with the report. */
+export const UNIT_ECONOMICS_DEFINITIONS = {
+  gmv: "Total charged to the customer, including the convenience fee. Context only — this is not platform income.",
+  platformRevenue:
+    "Gross platform take (customer convenience fee + supplier commission + operator service fee). This is NOT profit.",
+  variableFulfilmentCost:
+    "Paid to the supply side out of escrow to fulfil the booking (supplier, operator, lowbed, technician). This is a pass-through settlement, not a platform expense.",
+  variableOperatingCost: "The platform's own variable cost attributable to the booking (payment processing today).",
+  contributionProfit:
+    "Platform revenue less the platform's own variable operating cost. This is a contribution, not net profit.",
+  fixedOverhead: "Allocated share of the window's fixed overhead.",
+  netOperatingPnl: "Contribution profit less allocated fixed overhead.",
+} as const;
+
+export interface UnitEconomicsFilters {
+  from?: Date;
+  to?: Date;
+  /** Restrict to a single booking status; defaults to every revenue-bearing status. */
+  status?: string;
+  cityId?: string;
+  supplierProfileId?: string;
+  /** Fixed overhead for the window, allocated evenly across the filtered bookings. */
+  fixedOverheadMinor?: bigint;
+  /** Cap on returned rows (defaults to 200, hard-capped at 1000). */
+  limit?: number;
+}
+
+export interface UnitEconomicsRow {
+  bookingId: string;
+  reference: string;
+  status: string;
+  cityId: string;
+  supplierProfileId: string;
+  currencyCode: string;
+  completedAt: Date | null;
+  gmvMinor: bigint;
+  platformRevenueMinor: bigint;
+  variableFulfilmentCostMinor: bigint;
+  variableOperatingCostMinor: bigint;
+  contributionProfitMinor: bigint;
+  fixedOverheadMinor: bigint;
+  netOperatingPnlMinor: bigint;
+  takeRatePct: number;
+  contributionMarginPct: number;
+  /** Supporting detail, for traceability — none of it is added to the take. */
+  supplierPayoutMinor: bigint;
+  operatorPayoutMinor: bigint;
+  lowbedPayoutMinor: bigint;
+  pdiPayoutMinor: bigint;
+  refundMinor: bigint;
+}
+
+export interface UnitEconomicsReport {
+  generatedAt: Date;
+  window: { from: Date | null; to: Date | null };
+  assumptions: { paymentProcessingPct: number; paymentProcessingFixedMinor: bigint; paymentProcessingCapMinor: bigint };
+  definitions: typeof UNIT_ECONOMICS_DEFINITIONS;
+  note: string;
+  totals: {
+    bookingCount: number;
+    gmvMinor: bigint;
+    platformRevenueMinor: bigint;
+    variableFulfilmentCostMinor: bigint;
+    variableOperatingCostMinor: bigint;
+    contributionProfitMinor: bigint;
+    fixedOverheadMinor: bigint;
+    fixedOverheadUnallocatedMinor: bigint;
+    netOperatingPnlMinor: bigint;
+    refundsMinor: bigint;
+    takeRatePct: number;
+    contributionMarginPct: number;
+  };
+  items: UnitEconomicsRow[];
+}
+
+/** Half-up percentage of an integer minor amount. */
+function pctOfMinor(amountMinor: bigint, pct: number): bigint {
+  if (pct <= 0) return 0n;
+  const bp = BigInt(Math.round(pct * 100));
+  const denom = 10000n;
+  const product = amountMinor * bp;
+  const q = product / denom;
+  const r = product % denom;
+  return r * 2n >= denom ? q + 1n : q;
+}
+
+const UNIT_ECONOMICS_PAYOUT_STATUSES = ["PENDING", "APPROVED", "PAID"] as const;
+
+/**
+ * Booking-level contribution-margin report (brief §5).
+ *
+ * The report deliberately keeps seven figures apart — GMV, platform revenue
+ * (gross take), the supply-side fulfilment cost, the platform's own variable
+ * operating cost, contribution profit, fixed overhead and net operating P&L —
+ * so that gross take is never presented as profit. Every figure is derived from
+ * the booking's frozen pricing snapshot and its payouts/refunds, so each row can
+ * be traced back to the transaction that produced it.
+ */
+export async function bookingUnitEconomics(
+  app: FastifyInstance,
+  filters: UnitEconomicsFilters = {},
+): Promise<UnitEconomicsReport> {
+  const statuses: DbPrisma.EnumBookingStatusFilter["in"] = filters.status
+    ? ([filters.status] as DbPrisma.EnumBookingStatusFilter["in"])
+    : [...ACTIVE_REVENUE_STATUSES];
+  const createdAt = rangeWhere({ from: filters.from, to: filters.to });
+
+  const where: DbPrisma.BookingWhereInput = {
+    status: { in: statuses },
+    ...(createdAt ? { createdAt } : {}),
+    ...(filters.cityId ? { cityId: filters.cityId } : {}),
+    ...(filters.supplierProfileId ? { machine: { supplierProfileId: filters.supplierProfileId } } : {}),
+  };
+
+  const limit = Math.min(Math.max(filters.limit ?? 200, 1), 1000);
+  const bookings = await app.prisma.booking.findMany({
+    where,
+    orderBy: { createdAt: "desc" },
+    take: limit,
+    select: {
+      id: true,
+      reference: true,
+      status: true,
+      cityId: true,
+      currencyCode: true,
+      completedAt: true,
+      customerTotalMinor: true,
+      platformFeeMinor: true,
+      machine: { select: { supplierProfileId: true } },
+    },
+  });
+
+  const bookingIds = bookings.map((b) => b.id);
+  const [payouts, refunds] = await Promise.all([
+    bookingIds.length
+      ? app.prisma.payout.groupBy({
+          by: ["bookingId", "payeeType"],
+          where: { bookingId: { in: bookingIds }, status: { in: [...UNIT_ECONOMICS_PAYOUT_STATUSES] } },
+          _sum: { amountMinor: true },
+        })
+      : Promise.resolve([] as { bookingId: string; payeeType: string; _sum: { amountMinor: bigint | null } }[]),
+    bookingIds.length
+      ? app.prisma.refund.groupBy({
+          by: ["bookingId"],
+          where: { bookingId: { in: bookingIds }, status: "PAID" },
+          _sum: { amountMinor: true },
+        })
+      : Promise.resolve([] as { bookingId: string; _sum: { amountMinor: bigint | null } }[]),
+  ]);
+
+  const payoutByBookingPayee = new Map<string, bigint>();
+  for (const row of payouts) {
+    payoutByBookingPayee.set(`${row.bookingId}:${row.payeeType}`, row._sum.amountMinor ?? 0n);
+  }
+  const refundByBooking = new Map<string, bigint>();
+  for (const row of refunds) refundByBooking.set(row.bookingId, row._sum.amountMinor ?? 0n);
+
+  const fixedOverheadTotal = filters.fixedOverheadMinor ?? 0n;
+  const perBookingOverhead = bookings.length > 0 ? fixedOverheadTotal / BigInt(bookings.length) : 0n;
+
+  const items: UnitEconomicsRow[] = bookings.map((booking) => {
+    const supplierPayoutMinor = payoutByBookingPayee.get(`${booking.id}:SUPPLIER`) ?? 0n;
+    const operatorPayoutMinor = payoutByBookingPayee.get(`${booking.id}:OPERATOR`) ?? 0n;
+    const lowbedPayoutMinor = payoutByBookingPayee.get(`${booking.id}:LOWBED`) ?? 0n;
+    const pdiPayoutMinor = payoutByBookingPayee.get(`${booking.id}:TECHNICIAN`) ?? 0n;
+    const variableFulfilmentCostMinor =
+      supplierPayoutMinor + operatorPayoutMinor + lowbedPayoutMinor + pdiPayoutMinor;
+
+    const gmvMinor = booking.customerTotalMinor;
+    const platformRevenueMinor = booking.platformFeeMinor;
+
+    const rawProcessing =
+      pctOfMinor(gmvMinor, UNIT_ECONOMICS_ASSUMPTIONS.paymentProcessingPct) +
+      UNIT_ECONOMICS_ASSUMPTIONS.paymentProcessingFixedMinor;
+    const variableOperatingCostMinor =
+      rawProcessing > UNIT_ECONOMICS_ASSUMPTIONS.paymentProcessingCapMinor
+        ? UNIT_ECONOMICS_ASSUMPTIONS.paymentProcessingCapMinor
+        : rawProcessing;
+
+    const contributionProfitMinor = platformRevenueMinor - variableOperatingCostMinor;
+    const netOperatingPnlMinor = contributionProfitMinor - perBookingOverhead;
+
+    return {
+      bookingId: booking.id,
+      reference: booking.reference,
+      status: booking.status,
+      cityId: booking.cityId,
+      supplierProfileId: booking.machine.supplierProfileId,
+      currencyCode: booking.currencyCode,
+      completedAt: booking.completedAt,
+      gmvMinor,
+      platformRevenueMinor,
+      variableFulfilmentCostMinor,
+      variableOperatingCostMinor,
+      contributionProfitMinor,
+      fixedOverheadMinor: perBookingOverhead,
+      netOperatingPnlMinor,
+      takeRatePct: gmvMinor > 0n ? round(Number((platformRevenueMinor * 10000n) / gmvMinor) / 100) : 0,
+      contributionMarginPct:
+        platformRevenueMinor > 0n
+          ? round(Number((contributionProfitMinor * 10000n) / platformRevenueMinor) / 100)
+          : 0,
+      supplierPayoutMinor,
+      operatorPayoutMinor,
+      lowbedPayoutMinor,
+      pdiPayoutMinor,
+      refundMinor: refundByBooking.get(booking.id) ?? 0n,
+    };
+  });
+
+  const allocatedOverhead = perBookingOverhead * BigInt(items.length);
+  const t = items.reduce(
+    (acc, r) => {
+      acc.bookingCount += 1;
+      acc.gmvMinor += r.gmvMinor;
+      acc.platformRevenueMinor += r.platformRevenueMinor;
+      acc.variableFulfilmentCostMinor += r.variableFulfilmentCostMinor;
+      acc.variableOperatingCostMinor += r.variableOperatingCostMinor;
+      acc.contributionProfitMinor += r.contributionProfitMinor;
+      acc.fixedOverheadMinor += r.fixedOverheadMinor;
+      acc.netOperatingPnlMinor += r.netOperatingPnlMinor;
+      acc.refundsMinor += r.refundMinor;
+      return acc;
+    },
+    {
+      bookingCount: 0,
+      gmvMinor: 0n,
+      platformRevenueMinor: 0n,
+      variableFulfilmentCostMinor: 0n,
+      variableOperatingCostMinor: 0n,
+      contributionProfitMinor: 0n,
+      fixedOverheadMinor: 0n,
+      netOperatingPnlMinor: 0n,
+      refundsMinor: 0n,
+    },
+  );
+
+  return {
+    generatedAt: new Date(),
+    window: { from: filters.from ?? null, to: filters.to ?? null },
+    assumptions: {
+      paymentProcessingPct: UNIT_ECONOMICS_ASSUMPTIONS.paymentProcessingPct,
+      paymentProcessingFixedMinor: UNIT_ECONOMICS_ASSUMPTIONS.paymentProcessingFixedMinor,
+      paymentProcessingCapMinor: UNIT_ECONOMICS_ASSUMPTIONS.paymentProcessingCapMinor,
+    },
+    definitions: UNIT_ECONOMICS_DEFINITIONS,
+    note:
+      "Gross platform take is NOT profit. Platform revenue is the take; variable fulfilment cost is paid to the supply " +
+      "side out of escrow and is not deducted from the take; contribution profit is the take less the platform's own " +
+      "variable operating cost; net operating P&L only appears after allocated fixed overhead.",
+    totals: {
+      ...t,
+      fixedOverheadUnallocatedMinor: fixedOverheadTotal - allocatedOverhead,
+      takeRatePct:
+        t.gmvMinor > 0n ? round(Number((t.platformRevenueMinor * 10000n) / t.gmvMinor) / 100) : 0,
+      contributionMarginPct:
+        t.platformRevenueMinor > 0n
+          ? round(Number((t.contributionProfitMinor * 10000n) / t.platformRevenueMinor) / 100)
+          : 0,
+    },
+    items,
+  };
+}
+
 /** Minimal RFC 4180 CSV serialisation for report exports. */
 export function toCsv(rows: Record<string, unknown>[]): string {
   const first = rows[0];
