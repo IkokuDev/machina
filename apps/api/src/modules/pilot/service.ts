@@ -233,6 +233,217 @@ export async function pilotScorecard(app: FastifyInstance): Promise<Scorecard> {
   return evaluateScorecard(PILOT_TARGETS, actuals);
 }
 
+// --- Digest ---------------------------------------------------------------
+
+/**
+ * Named cost assumptions for figures that are not yet tracked per-transaction.
+ * Kept as one auditable constant (the same pattern as the observability alert
+ * thresholds) so the pilot digest never silently invents a number. Full
+ * booking-level cost accounting arrives with the unit-economics work; until
+ * then messaging is the only platform operating cost with a signal.
+ */
+export const DIGEST_ASSUMPTIONS = {
+  /** SMS/WhatsApp unit cost, in minor units. Zero until a tariff is fixed. */
+  messagingUnitCostMinor: 0n,
+} as const;
+
+const DIGEST_ACTIVE_STATUSES = [
+  "PAID",
+  "PDI_PENDING",
+  "PDI_FAILED",
+  "DISPATCH_READY",
+  "IN_TRANSIT",
+  "DELIVERED",
+  "ACTIVE",
+  "COMPLETION_PENDING",
+  "COMPLETED",
+] as const;
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+
+export interface PilotDigestRange {
+  from: Date;
+  to: Date;
+}
+
+export interface PilotDigest {
+  generatedAt: string;
+  window: { from: string; to: string };
+  /** Commercial funnel. */
+  quotes: number;
+  bookings: number;
+  conversionPct: number | null;
+  confirmationSlaPct: number | null;
+  holdExpiries: number;
+  onTimeDispatchPct: number | null;
+  /** Fulfilment health. */
+  pdi: { passed: number; failed: number; pending: number };
+  missingCheckIns: number;
+  breakdowns: number;
+  disputes: number;
+  /** Money. Gross take is NOT profit — see `note`. */
+  gmvMinor: bigint;
+  platformRevenueMinor: bigint;
+  variableFulfilmentCostMinor: bigint;
+  variableOperatingCostMinor: bigint;
+  contributionMarginMinor: bigint;
+  note: string;
+  /** Supply-side settlement. */
+  payoutAgeing: { pendingCount: number; pendingMinor: bigint; oldestPendingDays: number | null };
+  /** Retention. */
+  repeatCustomerActivity: { repeatCustomers: number; bookingsFromRepeatCustomers: number };
+  /** Every figure above is traceable to these rows. */
+  drilldown: { bookingIds: string[]; ledgerEntryIds: string[] };
+}
+
+/**
+ * The scheduled pilot digest (brief §4). One window-scoped read that answers the
+ * commercial questions the pilot is judged on, each figure derived from the rows
+ * that produce it and carrying the source ids for drill-down. Deliberately keeps
+ * GMV, gross platform revenue, fulfilment cost and contribution profit as
+ * separate lines — gross take is never presented as profit.
+ */
+export async function pilotDigest(
+  app: FastifyInstance,
+  range: PilotDigestRange = { from: new Date(Date.now() - DAY_MS), to: new Date() },
+): Promise<PilotDigest> {
+  const { from, to } = range;
+  const window = { gte: from, lte: to };
+
+  const [quotes, windowBookings, holdExpiries, dispatched, pdiWindow, breakdowns, disputes, gmv, payouts, notifications, pendingPayouts] =
+    await Promise.all([
+      app.prisma.quoteSession.count({ where: { createdAt: window } }),
+      app.prisma.booking.findMany({ where: { createdAt: window }, select: { id: true, createdAt: true, customerUserId: true } }),
+      app.prisma.availabilityHold.count({ where: { status: "EXPIRED", expiresAt: window } }),
+      app.prisma.booking.findMany({ where: { dispatchedAt: window }, select: { dispatchedAt: true, startAt: true } }),
+      app.prisma.pDIOrder.findMany({ where: { createdAt: window }, select: { status: true } }),
+      app.prisma.breakdownIncident.count({ where: { occurredAt: window } }),
+      app.prisma.disputeCase.count({ where: { createdAt: window } }),
+      app.prisma.booking.aggregate({
+        where: { status: { in: [...DIGEST_ACTIVE_STATUSES] }, createdAt: window },
+        _sum: { customerTotalMinor: true, platformFeeMinor: true },
+      }),
+      app.prisma.payout.aggregate({ where: { createdAt: window }, _sum: { amountMinor: true } }),
+      app.prisma.notification.count({ where: { createdAt: window } }),
+      app.prisma.payout.findMany({ where: { status: "PENDING" }, select: { amountMinor: true, createdAt: true } }),
+    ]);
+
+  const bookingIds = windowBookings.map((b) => b.id);
+
+  // Confirmation SLA: a booking meets it when every pinged party has confirmed
+  // and the last confirmation landed within 15 minutes of the request.
+  const responses = bookingIds.length
+    ? await app.prisma.bookingParticipant.findMany({
+        where: { bookingId: { in: bookingIds } },
+        select: { bookingId: true, status: true, respondedAt: true },
+      })
+    : [];
+  const confirmedByBooking = new Map<string, number>();
+  const respondedAtByBooking = new Map<string, number>();
+  for (const r of responses) {
+    if (r.status === "CONFIRMED") confirmedByBooking.set(r.bookingId, (confirmedByBooking.get(r.bookingId) ?? 0) + 1);
+    if (r.respondedAt) {
+      const t = r.respondedAt.getTime();
+      respondedAtByBooking.set(r.bookingId, Math.max(respondedAtByBooking.get(r.bookingId) ?? 0, t));
+    }
+  }
+  const bookingsWithParties = await app.prisma.bookingParticipant.groupBy({
+    by: ["bookingId"],
+    where: { bookingId: { in: bookingIds } },
+    _count: { _all: true },
+  });
+  const totalPartiesByBooking = new Map(bookingsWithParties.map((r) => [r.bookingId, r._count._all]));
+  let slaMet = 0;
+  let slaDenominator = 0;
+  for (const booking of windowBookings) {
+    const total = totalPartiesByBooking.get(booking.id) ?? 0;
+    if (total === 0) continue;
+    slaDenominator++;
+    const confirmed = confirmedByBooking.get(booking.id) ?? 0;
+    const lastResponse = respondedAtByBooking.get(booking.id);
+    if (confirmed >= total && lastResponse !== undefined && lastResponse - booking.createdAt.getTime() <= 15 * 60_000) {
+      slaMet++;
+    }
+  }
+
+  const onTimeDispatches = dispatched.filter((b) => b.dispatchedAt !== null && b.dispatchedAt.getTime() <= b.startAt.getTime()).length;
+
+  const pdi = {
+    passed: pdiWindow.filter((o) => o.status === "PASSED").length,
+    failed: pdiWindow.filter((o) => o.status === "FAILED").length,
+    pending: pdiWindow.filter((o) => o.status === "SCHEDULED" || o.status === "IN_PROGRESS").length,
+  };
+
+  const missingCheckIns = await app.prisma.booking.count({
+    where: { status: "ACTIVE", dailyCheckIns: { none: { occurredOn: { gte: new Date(to.getTime() - DAY_MS) } } } },
+  });
+
+  // Repeat customers are those booking more than once inside the window.
+  const perCustomer = new Map<string, number>();
+  for (const b of windowBookings) {
+    if (!b.customerUserId) continue;
+    perCustomer.set(b.customerUserId, (perCustomer.get(b.customerUserId) ?? 0) + 1);
+  }
+  let repeatCustomers = 0;
+  let bookingsFromRepeatCustomers = 0;
+  for (const count of perCustomer.values()) {
+    if (count >= 2) {
+      repeatCustomers++;
+      bookingsFromRepeatCustomers += count;
+    }
+  }
+
+  const pendingMinor = pendingPayouts.reduce((acc, p) => acc + p.amountMinor, 0n);
+  const oldest = pendingPayouts.reduce<Date | null>((acc, p) => (!acc || p.createdAt < acc ? p.createdAt : acc), null);
+
+  const gmvMinor = gmv._sum.customerTotalMinor ?? 0n;
+  const platformRevenueMinor = gmv._sum.platformFeeMinor ?? 0n;
+  const variableFulfilmentCostMinor = payouts._sum.amountMinor ?? 0n;
+  const variableOperatingCostMinor = BigInt(notifications) * DIGEST_ASSUMPTIONS.messagingUnitCostMinor;
+  const contributionMarginMinor = platformRevenueMinor - variableOperatingCostMinor;
+
+  const ledgerEntries = bookingIds.length
+    ? await app.prisma.escrowLedgerEntry.findMany({
+        where: { occurredAt: window },
+        select: { id: true },
+        orderBy: { occurredAt: "desc" },
+        take: 100,
+      })
+    : [];
+
+  return {
+    generatedAt: new Date().toISOString(),
+    window: { from: from.toISOString(), to: to.toISOString() },
+    quotes,
+    bookings: windowBookings.length,
+    conversionPct: pct(windowBookings.length, quotes),
+    confirmationSlaPct: pct(slaMet, slaDenominator),
+    holdExpiries,
+    onTimeDispatchPct: pct(onTimeDispatches, dispatched.length),
+    pdi,
+    missingCheckIns,
+    breakdowns,
+    disputes,
+    gmvMinor,
+    platformRevenueMinor,
+    variableFulfilmentCostMinor,
+    variableOperatingCostMinor,
+    contributionMarginMinor,
+    note:
+      "Platform revenue is gross take (customer convenience fee + supplier commission + operator service fee), not profit. " +
+      "Fulfilment cost is paid to the supply side out of escrow and is already excluded from that take. Contribution margin is " +
+      "gross take less the platform's own operating cost; only messaging is instrumented so far — see the unit-economics guide.",
+    payoutAgeing: {
+      pendingCount: pendingPayouts.length,
+      pendingMinor,
+      oldestPendingDays: oldest ? Math.floor((to.getTime() - oldest.getTime()) / DAY_MS) : null,
+    },
+    repeatCustomerActivity: { repeatCustomers, bookingsFromRepeatCustomers },
+    drilldown: { bookingIds: bookingIds.slice(0, 100), ledgerEntryIds: ledgerEntries.map((e) => e.id) },
+  };
+}
+
 // --- Debriefs -------------------------------------------------------------
 
 export interface RecordDebriefInput {

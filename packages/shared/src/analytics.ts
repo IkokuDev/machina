@@ -28,6 +28,7 @@ export const ANALYTICS_EVENTS = [
   "pilot_config_changed",
   "pilot_intervention_logged",
   "pilot_debrief_recorded",
+  "pilot_digest_generated",
   // Sign-up / account entry and the custom order-builder funnel (UX correction).
   "sign_up_viewed",
   "sign_up_completed",

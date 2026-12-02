@@ -283,3 +283,58 @@ test("debriefs and manual interventions are recorded and surfaced", async (t) =>
   });
   assert.equal(missing.statusCode, 409, "a debrief must reference a real booking");
 });
+
+test("the pilot digest reports funnel, fulfilment and money — without calling gross take profit", async (t) => {
+  if (!envObj) return t.skip(`e2e environment unavailable: ${envError?.message}`);
+
+  const digest = expect(
+    await app().inject({ method: "GET", url: "/v1/admin/pilot/digest?days=30", headers: auth(adminToken) }),
+    200,
+    "pilot digest",
+  );
+
+  // Commercial funnel + fulfilment health are always present.
+  for (const key of [
+    "quotes",
+    "bookings",
+    "conversionPct",
+    "confirmationSlaPct",
+    "holdExpiries",
+    "onTimeDispatchPct",
+    "pdi",
+    "missingCheckIns",
+    "breakdowns",
+    "disputes",
+    "payoutAgeing",
+    "repeatCustomerActivity",
+  ]) {
+    assert.ok(key in digest, `the digest must carry ${key}`);
+  }
+
+  // Money is separated and the gross-take-is-not-profit warning is present.
+  assert.ok(digest.gmvMinor && digest.platformRevenueMinor !== undefined, "GMV and platform revenue must be reported");
+  assert.ok(typeof digest.contributionMarginMinor === "string", "money must be serialised as strings");
+  assert.match(digest.note, /not profit/i, "the digest must warn that gross take is not profit");
+
+  // Every figure is traceable to source rows.
+  assert.ok(Array.isArray(digest.drilldown.bookingIds), "the digest must expose source booking ids");
+  assert.ok(Array.isArray(digest.drilldown.ledgerEntryIds), "the digest must expose source ledger entry ids");
+
+  // The digest is platform-staff only.
+  const refused = await app().inject({ method: "GET", url: "/v1/admin/pilot/digest", headers: auth(customerToken) });
+  assert.equal(refused.statusCode, 403, "a customer must not read the pilot digest");
+});
+
+test("the scheduled digest job records a durable, auditable run", async (t) => {
+  if (!envObj) return t.skip(`e2e environment unavailable: ${envError?.message}`);
+
+  await app().jobs.enqueue({ type: "digest.pilot_scorecard", idempotencyKey: "e2e:pilot-digest" });
+  await app().jobs.runOnce();
+
+  const audit = await app().prisma.auditEvent.findFirst({
+    where: { action: "pilot.digest_generated" },
+    orderBy: { createdAt: "desc" },
+  });
+  assert.ok(audit, "the digest job must leave an audit event");
+  assert.equal(audit?.sourceChannel, "SYSTEM", "the digest run must be attributed to the system");
+});

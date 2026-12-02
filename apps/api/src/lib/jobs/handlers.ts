@@ -1,8 +1,11 @@
 import type { OutboundChannel } from "../../integrations/notifications/index.js";
 import { getNotificationProvider } from "../../integrations/notifications/index.js";
 import { dispatchNotification } from "../notifications.js";
+import { jsonSafe } from "../json.js";
+import { env } from "../../env.js";
 import { applyPaymentSuccess } from "../../modules/payments/service.js";
 import { reconciliationFindings } from "../../modules/reporting/service.js";
+import { pilotDigest } from "../../modules/pilot/service.js";
 import { evaluateAndDispatchAlerts } from "../../modules/observability/service.js";
 import type { JobContext, JobRegistry, JobResult } from "./types.js";
 import { enqueueJob } from "./queue.js";
@@ -246,6 +249,47 @@ async function reconcileLedger({ app, log }: JobContext): Promise<JobResult> {
   return { findings: findings.length };
 }
 
+// --- Pilot scorecard digest ------------------------------------------------
+
+const DIGEST_INTERVAL_MS = 24 * HOUR;
+
+/**
+ * Generate the daily pilot scorecard digest (brief §4) and deliver it. The
+ * digest is computed from live rows, written to the audit trail so a figure can
+ * always be traced back to the bookings and ledger entries that produced it, and
+ * POSTed to the on-call webhook when one is configured. Runs on the durable
+ * queue, so a missed day is retried rather than silently skipped.
+ */
+async function digestPilotScorecard({ app, log }: JobContext): Promise<JobResult> {
+  const to = new Date();
+  const digest = await pilotDigest(app, { from: new Date(to.getTime() - DIGEST_INTERVAL_MS), to });
+
+  await app.audit.record({
+    action: "pilot.digest_generated",
+    entityType: "PilotDigest",
+    entityId: "daily",
+    after: jsonSafe(digest),
+    sourceChannel: "SYSTEM",
+  });
+  await app.track.event({
+    event: "pilot_digest_generated",
+    properties: { bookings: digest.bookings, gmvMinor: digest.gmvMinor.toString() },
+  });
+
+  if (env.ALERT_WEBHOOK_URL) {
+    const body = JSON.stringify({ source: env.SERVICE_NAME, appEnv: env.APP_ENV, kind: "pilot_digest", digest: jsonSafe(digest) });
+    try {
+      const res = await fetch(env.ALERT_WEBHOOK_URL, { method: "POST", headers: { "content-type": "application/json" }, body });
+      if (!res.ok) log.error({ status: res.status }, "pilot digest webhook responded with an error");
+    } catch (err) {
+      log.error({ err }, "failed to deliver pilot digest webhook");
+    }
+  }
+
+  log.info({ bookings: digest.bookings, gmvMinor: digest.gmvMinor.toString() }, "pilot scorecard digest generated");
+  return { bookings: digest.bookings, gmvMinor: digest.gmvMinor.toString() };
+}
+
 // --- Observability ---------------------------------------------------------
 
 /**
@@ -306,6 +350,12 @@ export const jobRegistry: JobRegistry = {
     label: "Evaluate observability alerts",
     handler: evaluateAlerts,
     recurring: { intervalMs: 5 * MINUTE },
+    defaultMaxAttempts: 3,
+  },
+  "digest.pilot_scorecard": {
+    label: "Generate the daily pilot scorecard digest",
+    handler: digestPilotScorecard,
+    recurring: { intervalMs: DIGEST_INTERVAL_MS },
     defaultMaxAttempts: 3,
   },
 };

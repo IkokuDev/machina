@@ -5,6 +5,7 @@ import { parseOrThrow } from "../../lib/http.js";
 import {
   listDebriefs,
   listInterventions,
+  pilotDigest,
   pilotOverview,
   pilotScorecard,
   recordDebrief,
@@ -51,6 +52,19 @@ export async function pilotRoutes(app: FastifyInstance) {
     { preHandler: [app.requirePermission("pilot:read"), platformStaffOnly] },
     async (_request, reply) => {
       return reply.send(jsonSafe(await pilotScorecard(app)));
+    },
+  );
+
+  // The same digest the daily job produces, available on demand for drill-down
+  // (defaults to the last 24 hours; `days` or an explicit `from`/`to` overrides).
+  app.get(
+    "/v1/admin/pilot/digest",
+    { preHandler: [app.requirePermission("pilot:read"), platformStaffOnly] },
+    async (request, reply) => {
+      const query = (request.query ?? {}) as { from?: string; to?: string; days?: string };
+      const to = query.to ? new Date(query.to) : new Date();
+      const from = query.from ? new Date(query.from) : new Date(to.getTime() - (query.days ? Number(query.days) : 1) * 86_400_000);
+      return reply.send(jsonSafe(await pilotDigest(app, { from, to })));
     },
   );
 
