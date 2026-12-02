@@ -59,6 +59,8 @@ export interface Signal {
 
 export interface ObservabilityBoard {
   generatedAt: string;
+  /** Build identity so the board names the exact deploy under observation. */
+  build: { service: string; appEnv: string; version: string; commit: string; builtAt: string | null };
   summary: Record<SignalSeverity, number>;
   signals: Signal[];
   queue: Record<string, number>;
@@ -192,7 +194,15 @@ export async function observabilitySignals(app: FastifyInstance): Promise<Observ
   const summary: Record<SignalSeverity, number> = { ok: 0, warning: 0, critical: 0 };
   for (const s of signals) summary[s.severity]++;
 
-  return { generatedAt: new Date().toISOString(), summary, signals, queue };
+  const build = {
+    service: env.SERVICE_NAME,
+    appEnv: env.APP_ENV,
+    version: env.APP_VERSION,
+    commit: env.APP_COMMIT,
+    builtAt: env.APP_BUILD_TIME ?? null,
+  };
+
+  return { generatedAt: new Date().toISOString(), build, summary, signals, queue };
 }
 
 /**

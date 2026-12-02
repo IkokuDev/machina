@@ -31,11 +31,29 @@ template lives at [.env.example](file:///home/Sarugami/Documents/ProjectX/.env.e
 
 ## Non-secret configuration
 
-`APP_ENV`, `SERVICE_NAME`, `API_HOST`, `API_PORT`, `API_PUBLIC_URL`,
-`WEB_PUBLIC_URL`, `CORS_ORIGINS`, `OBJECT_STORAGE_DRIVER`, `UPLOADS_DIR`,
-`MAX_UPLOAD_BYTES`, `JWT_EXPIRES_IN`, `OTP_TTL_SECONDS`, `OTP_LENGTH`,
-`OTP_DEV_ECHO`, `NOTIFICATIONS_PROVIDER`, `PAYMENTS_PROVIDER`,
-`ANALYTICS_ENABLED`, `LOG_LEVEL`.
+`APP_ENV`, `NODE_ENV`, `SERVICE_NAME`, `APP_VERSION`, `APP_COMMIT`,
+`APP_BUILD_TIME`, `API_HOST`, `API_PORT`, `API_PUBLIC_URL`, `WEB_PUBLIC_URL`,
+`CORS_ORIGINS`, `TRUST_PROXY`, `OBJECT_STORAGE_DRIVER`, `UPLOADS_DIR`,
+`MAX_UPLOAD_BYTES`, `STORAGE_SIGNED_URL_TTL_SECONDS`, `STORAGE_SCANNER`,
+`JWT_EXPIRES_IN`, `OTP_TTL_SECONDS`, `OTP_LENGTH`, `OTP_DEV_ECHO`,
+`NOTIFICATIONS_PROVIDER`, `PAYMENTS_PROVIDER`, `GEO_PROVIDER`, `GEO_ROAD_FACTOR`,
+`WEBHOOK_MAX_BYTES`, `FINANCE_APPROVAL_THRESHOLD_MINOR`,
+`PAYMENT_AMOUNT_TOLERANCE_MINOR`, `JOBS_WORKER_ENABLED`, `JOBS_POLL_INTERVAL_MS`,
+`JOBS_CONCURRENCY`, `ANALYTICS_ENABLED`, `METRICS_ENABLED`, `LOG_LEVEL`.
+
+## Per-profile templates
+
+Every variable is listed, with profile-specific values, in the tracked templates:
+
+| Profile | Template |
+| --- | --- |
+| local | [.env.example](file:///home/Sarugami/Documents/ProjectX/.env.example) |
+| staging | [.env.staging.example](file:///home/Sarugami/Documents/ProjectX/.env.staging.example) |
+| pilot / production | [.env.production.example](file:///home/Sarugami/Documents/ProjectX/.env.production.example) |
+
+See [environment-matrix.md](./environment-matrix.md) for the full profile matrix
+and the automated safety proof in
+[`env-safety.test.ts`](file:///home/Sarugami/Documents/ProjectX/apps/api/test/unit/env-safety.test.ts).
 
 ## Redaction
 

@@ -14,6 +14,9 @@ missing configuration makes the process **exit(1)** before serving traffic.
 | --- | --- | --- | --- |
 | `APP_ENV` | `local` | `staging` | `production` |
 | `NODE_ENV` | `development` | `production` | `production` |
+| `APP_VERSION` | `0.1.0` | release tag | release tag |
+| `APP_COMMIT` | `unknown` | CI commit SHA | CI commit SHA |
+| `APP_BUILD_TIME` | unset | CI timestamp | CI timestamp |
 | `DATABASE_URL` | embedded PG `:5433/abuja_mvp` | managed Postgres | managed Postgres (HA) |
 | `OBJECT_STORAGE_DRIVER` | `local` | `s3` | `s3` |
 | `PAYMENTS_PROVIDER` | `mock` | `paystack` (test keys) | `paystack` (live keys) |
@@ -75,11 +78,31 @@ and [offline-and-sms.md](file:///home/Sarugami/Documents/ProjectX/docs/operation
 
 ## Where each profile's config lives
 
-| Profile | Source of truth |
-| --- | --- |
-| local | repo-root `.env` (copy from `.env.example`; never committed) |
-| staging | platform secret store / CI environment |
-| production | platform secret store / orchestration secrets |
+| Profile | Template | Source of truth |
+| --- | --- | --- |
+| local | [.env.example](file:///home/Sarugami/Documents/ProjectX/.env.example) | repo-root `.env` (copy from the template; never committed) |
+| staging | [.env.staging.example](file:///home/Sarugami/Documents/ProjectX/.env.staging.example) | platform secret store / CI environment |
+| production | [.env.production.example](file:///home/Sarugami/Documents/ProjectX/.env.production.example) | platform secret store / orchestration secrets |
 
-`apps/api` loads `.env` via `dotenv-cli` in `dev`/db scripts only; deployed
-processes read the process environment directly.
+The templates are **tracked** (`!.env.*.example` in `.gitignore`); the real `.env`
+files are not. `apps/api` loads `.env` via `dotenv-cli` in `dev`/db scripts only;
+deployed processes read the process environment directly.
+
+## Build identity
+
+`APP_VERSION`, `APP_COMMIT` and `APP_BUILD_TIME` are stamped by the deploy
+pipeline. They surface on `GET /health` (`version`, `commit`, `builtAt`), on
+`GET /health/ready`, on the service root `GET /`, and as the `build` block of
+`GET /v1/admin/observability`, so a running deploy can be matched to the commit
+that was released.
+
+## Automated safety proof
+
+The startup guards are not just documented — they are asserted by
+[`apps/api/test/unit/env-safety.test.ts`](file:///home/Sarugami/Documents/ProjectX/apps/api/test/unit/env-safety.test.ts),
+which boots `env.ts` in a child process under a controlled environment. It proves
+that a mock checkout, the console notification driver, local object storage, dev
+OTP echo, a placeholder JWT secret, localhost CORS, a non-HTTPS public URL, and a
+missing live-provider credential each make the process **refuse to start**, while
+a fully-safe production profile exits 0 and an unpinned `TRUST_PROXY` is only a
+warning.

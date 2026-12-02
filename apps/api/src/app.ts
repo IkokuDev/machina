@@ -147,8 +147,9 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(pilotRoutes);
 
   app.get("/", async () => ({
-    service: "abuja-machinery-api",
-    version: "0.1.0",
+    service: env.SERVICE_NAME,
+    version: env.APP_VERSION,
+    commit: env.APP_COMMIT,
     docs: "/health",
   }));
 

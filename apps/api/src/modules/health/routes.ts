@@ -21,6 +21,9 @@ export async function healthRoutes(app: FastifyInstance) {
       status: "ok",
       service: env.SERVICE_NAME,
       appEnv: env.APP_ENV,
+      version: env.APP_VERSION,
+      commit: env.APP_COMMIT,
+      builtAt: env.APP_BUILD_TIME ?? null,
       uptimeSeconds: Math.round(process.uptime()),
     }),
   );
@@ -92,6 +95,8 @@ export async function healthRoutes(app: FastifyInstance) {
       status: ready ? "ready" : "not-ready",
       service: env.SERVICE_NAME,
       appEnv: env.APP_ENV,
+      version: env.APP_VERSION,
+      commit: env.APP_COMMIT,
       components,
       checkedAt: new Date().toISOString(),
     });

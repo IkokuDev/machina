@@ -12,6 +12,11 @@ const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   APP_ENV: z.enum(["local", "staging", "production"]).default("local"),
   SERVICE_NAME: z.string().default("abuja-machinery-api"),
+  // Build identity, surfaced on /health and the observability board so a running
+  // deploy can be matched to the commit that was released (Workstream A / §2).
+  APP_VERSION: z.string().default("0.1.0"),
+  APP_COMMIT: z.string().default("unknown"),
+  APP_BUILD_TIME: z.string().optional(),
 
   API_HOST: z.string().default("0.0.0.0"),
   API_PORT: z.coerce.number().int().positive().default(4000),
