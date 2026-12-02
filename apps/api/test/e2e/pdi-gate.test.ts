@@ -218,6 +218,45 @@ test("an authorised waiver records the reviewer and unblocks dispatch", async (t
   assert.equal(audit?.actorUserId, adminUserId, "the audit event must record who waived it");
 });
 
+test("a failed inspection blocks dispatch and cannot be overridden", async (t) => {
+  if (!envObj) return t.skip(`e2e environment unavailable: ${envError?.message}`);
+
+  const { bookingId } = await createPaidBooking(true, 90);
+
+  const order = await app().prisma.pDIOrder.findFirstOrThrow({ where: { bookingId } });
+
+  // A single failed checklist item must fail the whole inspection.
+  const submitted = expect(
+    await app().inject({
+      method: "POST",
+      url: `/v1/pdi/${order.id}/submit`,
+      headers: auth(adminToken),
+      payload: {
+        summary: "hydraulic leak on the boom — not fit to hire",
+        items: [{ code: "HYDRAULICS", label: "Hydraulic system leak-free", passed: false, note: "visible leak" }],
+      },
+    }),
+    200,
+    "submit failing PDI",
+  );
+  assert.equal(submitted.status, "FAILED", "a checklist with a failed item must mark the inspection FAILED");
+
+  const failedBooking = await app().prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
+  assert.equal(failedBooking.status, "PDI_FAILED", "a failed inspection must move the booking into PDI_FAILED");
+
+  // --- The gate: a failed inspection cannot be waved through to dispatch ----
+  const overridden = await app().inject({
+    method: "POST",
+    url: `/v1/bookings/${bookingId}/override`,
+    headers: auth(adminToken),
+    payload: { toStatus: "DISPATCH_READY", reason: "attempt to dispatch after a failed inspection" },
+  });
+  assert.equal(overridden.statusCode, 409, `override must be refused after a failed inspection — ${overridden.body}`);
+
+  const stillBlocked = await app().prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
+  assert.equal(stillBlocked.status, "PDI_FAILED", "the booking must remain PDI_FAILED after a failed inspection");
+});
+
 test("a booking that does not require an inspection is not gated", async (t) => {
   if (!envObj) return t.skip(`e2e environment unavailable: ${envError?.message}`);
 
