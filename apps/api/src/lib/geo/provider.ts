@@ -107,21 +107,29 @@ interface GoogleDistanceResponse {
   rows?: { elements?: { distance?: { value?: number }; duration?: { value?: number } }[] }[];
 }
 
-/** Google Maps Platform driver (geocoding + distance matrix). */
+/** Network budget for a live maps call; a hung vendor degrades to the estimate. */
+const GEO_TIMEOUT_MS = 15_000;
+
+/**
+ * Google Maps Platform driver (geocoding + distance matrix). `baseUrl` is
+ * injectable so the sandbox suite can point the *real* driver at a local fake
+ * (`test/unit/provider-sandbox.test.ts`).
+ */
 export class GoogleGeoProvider implements GeoProvider {
   readonly name = "google" as const;
 
   constructor(
     private readonly apiKey: string,
     private readonly roadFactor: number = DEFAULT_ROAD_FACTOR,
+    private readonly baseUrl: string = "https://maps.googleapis.com",
   ) {}
 
   async geocode(query: string): Promise<GeoPlace | null> {
-    const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(
+    const url = `${this.baseUrl}/maps/api/geocode/json?address=${encodeURIComponent(
       query,
     )}&region=ng&key=${encodeURIComponent(this.apiKey)}`;
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(GEO_TIMEOUT_MS) });
       if (!res.ok) return null;
       const json = (await res.json()) as GoogleGeocodeResponse;
       const first = json.results?.[0];
@@ -141,11 +149,11 @@ export class GoogleGeoProvider implements GeoProvider {
 
   async route(from: GeoPoint, to: GeoPoint): Promise<RouteResult> {
     const url =
-      `https://maps.googleapis.com/maps/api/distancematrix/json` +
+      `${this.baseUrl}/maps/api/distancematrix/json` +
       `?origins=${from.latitude},${from.longitude}&destinations=${to.latitude},${to.longitude}` +
       `&mode=driving&key=${encodeURIComponent(this.apiKey)}`;
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(GEO_TIMEOUT_MS) });
       if (!res.ok) return this.fallbackRoute(from, to);
       const json = (await res.json()) as GoogleDistanceResponse;
       const el = json.rows?.[0]?.elements?.[0];
@@ -177,21 +185,22 @@ interface MapboxDirectionsResponse {
   routes?: { distance?: number; duration?: number }[];
 }
 
-/** Mapbox driver (geocoding v5 + directions v5). */
+/** Mapbox driver (geocoding v5 + directions v5). `baseUrl` is injectable for the sandbox suite. */
 export class MapboxGeoProvider implements GeoProvider {
   readonly name = "mapbox" as const;
 
   constructor(
     private readonly token: string,
     private readonly roadFactor: number = DEFAULT_ROAD_FACTOR,
+    private readonly baseUrl: string = "https://api.mapbox.com",
   ) {}
 
   async geocode(query: string): Promise<GeoPlace | null> {
     const url =
-      `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(query)}.json` +
+      `${this.baseUrl}/geocoding/v5/mapbox.places/${encodeURIComponent(query)}.json` +
       `?country=ng&limit=1&access_token=${encodeURIComponent(this.token)}`;
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(GEO_TIMEOUT_MS) });
       if (!res.ok) return null;
       const json = (await res.json()) as MapboxGeocodeResponse;
       const first = json.features?.[0];
@@ -211,11 +220,11 @@ export class MapboxGeoProvider implements GeoProvider {
 
   async route(from: GeoPoint, to: GeoPoint): Promise<RouteResult> {
     const url =
-      `https://api.mapbox.com/directions/v5/mapbox/driving/` +
+      `${this.baseUrl}/directions/v5/mapbox/driving/` +
       `${from.longitude},${from.latitude};${to.longitude},${to.latitude}` +
       `?overview=false&access_token=${encodeURIComponent(this.token)}`;
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(GEO_TIMEOUT_MS) });
       if (!res.ok) return this.fallbackRoute(from, to);
       const json = (await res.json()) as MapboxDirectionsResponse;
       const first = json.routes?.[0];

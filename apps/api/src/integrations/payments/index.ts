@@ -73,14 +73,29 @@ class MockPaymentProvider implements PaymentProvider {
   }
 }
 
-/** Live Paystack adapter (NGN collections, refunds, webhooks). */
-class PaystackPaymentProvider implements PaymentProvider {
+/**
+ * Network budget for a single provider call. A hung provider must fail fast
+ * rather than pin a request handler (verify) or a worker slot (webhook apply)
+ * indefinitely; the caller then retries on the durable queue.
+ */
+export const DEFAULT_PROVIDER_TIMEOUT_MS = 15_000;
+
+/**
+ * Live Paystack adapter (NGN collections, refunds, webhooks). `baseUrl` and
+ * `timeoutMs` are injectable so the sandbox suite can point the *real* adapter
+ * at a local fake Paystack (see `test/unit/provider-sandbox.test.ts`) without a
+ * network or a live key.
+ */
+export class PaystackPaymentProvider implements PaymentProvider {
   readonly name = "paystack";
   private readonly secretKey: string;
-  private readonly baseUrl = "https://api.paystack.co";
+  private readonly baseUrl: string;
+  private readonly timeoutMs: number;
 
-  constructor(secretKey: string) {
+  constructor(secretKey: string, baseUrl = "https://api.paystack.co", timeoutMs = DEFAULT_PROVIDER_TIMEOUT_MS) {
     this.secretKey = secretKey;
+    this.baseUrl = baseUrl.replace(/\/$/, "");
+    this.timeoutMs = timeoutMs;
   }
 
   async initialize(input: InitializePaymentInput): Promise<InitializePaymentResult> {
@@ -98,6 +113,7 @@ class PaystackPaymentProvider implements PaymentProvider {
         callback_url: input.callbackUrl,
         metadata: input.metadata,
       }),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
 
     const json = (await res.json()) as {
@@ -118,6 +134,7 @@ class PaystackPaymentProvider implements PaymentProvider {
   async verify(reference: string): Promise<VerifiedPayment> {
     const res = await fetch(`${this.baseUrl}/transaction/verify/${encodeURIComponent(reference)}`, {
       headers: { Authorization: `Bearer ${this.secretKey}` },
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     const json = (await res.json()) as {
       status: boolean;
@@ -143,6 +160,7 @@ class PaystackPaymentProvider implements PaymentProvider {
         method: "POST",
         headers: { Authorization: `Bearer ${this.secretKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({ transaction: input.reference, amount: input.amountMinor }),
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
       const json = (await res.json()) as { status: boolean; data?: { id?: number }; message?: string };
       if (!res.ok || !json.status) return { status: "failed", error: json.message ?? `HTTP ${res.status}` };

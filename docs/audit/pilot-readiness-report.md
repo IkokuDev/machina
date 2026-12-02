@@ -103,10 +103,10 @@ must not be deployed from an uncommitted or unverified tree.
 
 | Adapter | Driver in local `.env` | Live driver | Sandbox-verified? |
 | --- | --- | --- | --- |
-| Payments | `mock` | `paystack` | ❌ (P1 §4) |
-| Notifications | `console` | `twilio` | ❌ (P1 §4) |
-| Object storage | `local` (default) | `s3` | ❌ (P1 §4) |
-| Geospatial | `manual` | `google` / `mapbox` | ❌ (P1 §4) |
+| Payments | `mock` | `paystack` | ⚠️ contract-tested, live pending (§11) |
+| Notifications | `console` | `twilio` | ⚠️ contract-tested, live pending (§11) |
+| Object storage | `local` (default) | `s3` | ⚠️ facade tested, live bucket pending (§11) |
+| Geospatial | `manual` | `google` / `mapbox` | ⚠️ contract-tested, live key pending (§11) |
 | SMS fallback | disabled (no secret) | signed webhook | ✅ e2e (412/400/happy/dup) |
 
 **Local dev profile (`.env`):** `APP_ENV` unset → `local`; `NODE_ENV=development`;
@@ -131,7 +131,8 @@ This is recorded as a P0 decision (see decision register DR-01).
 ## 7. What this baseline does *not* cover
 
 Not yet done (subsequent milestones of the brief): the P0 decision register
-approvals, live-provider sandbox validation (§4), container image + CD pipeline
+approvals, the **live** half of provider sandbox validation (§3 — contract-level
+coverage is now in place, §11), container image + CD pipeline
 (§5), error-tracking/tracing + incident tabletop (§6), forced-PDI automation +
 scheduled scorecard + geospatial calibration (§7), booking-level unit economics
 (§8), and the pilot protocol run (§§9–10).
@@ -198,3 +199,33 @@ pnpm db:start && pnpm db:migrate:deploy && pnpm db:seed
 pnpm verify
 pnpm dev:api &   # then: pnpm smoke
 ```
+
+## 11. Provider sandbox validation (§3)
+
+The *Comprehensive TRAE Execution Prompt* §3 requires repeatable sandbox tests
+per provider. The adapters now expose **additive** injection seams (a `baseUrl`
+and timeout on the Paystack and maps adapters, an injectable client on Twilio)
+so the **real** adapter code is driven against a **local fake that speaks the
+vendor's HTTP contract** — no credentials, no internet, runs on every
+`pnpm --filter @abuja/api test:unit`.
+
+- **Suite**: [`test/unit/provider-sandbox.test.ts`](file:///home/Sarugami/Documents/ProjectX/apps/api/test/unit/provider-sandbox.test.ts)
+  — **15 tests**, all green. Unit total moved **105 → 120**.
+- **Coverage**: payments (init success/reject, verify success/failed/pending,
+  refund success/reject, timeout, outage, webhook signature valid/missing/
+  tampered/replayed-over-changed-body); notifications (send, WhatsApp
+  normalisation, error surfaced); maps (geocode success/non-200→null, route
+  success/fallback); storage (private round-trip, malware rejection, oversize
+  rejection, missing-object denial).
+- **Timeout hardening**: every live HTTP call now carries a 15 s
+  `AbortSignal.timeout`, so a hung vendor fails fast instead of pinning a request
+  handler or worker slot.
+- **Guide**: [provider-integration-guide.md](../operations/provider-integration-guide.md)
+  documents, per provider, credentials, sandbox setup, failure/retry behaviour,
+  provider limits, cost model (to confirm with finance), and the manual fallback.
+
+**Live validation still pending (operator-run, needs real keys/bucket):** a real
+Paystack test charge + webhook, a real Twilio send, a real S3 upload/presigned
+URL, and a live geocoder key. These are enumerated in the guide's *Operator
+validation required* / *Credential & fallback summary* sections and cannot be
+automated without live accounts.

@@ -32,13 +32,22 @@ class ConsoleNotificationProvider implements NotificationProvider {
   }
 }
 
-/** Live Twilio adapter covering WhatsApp and SMS. */
-class TwilioNotificationProvider implements NotificationProvider {
-  readonly name = "twilio";
-  private readonly client: ReturnType<typeof Twilio>;
+/** The slice of the Twilio client the adapter uses — injectable for sandbox tests. */
+export interface TwilioMessageClient {
+  messages: { create(input: { from: string; to: string; body: string }): Promise<{ sid: string }> };
+}
 
-  constructor(accountSid: string, authToken: string) {
-    this.client = Twilio(accountSid, authToken);
+/**
+ * Live Twilio adapter covering WhatsApp and SMS. The client is injectable so
+ * the sandbox suite can drive the *real* adapter against a stub
+ * (`test/unit/provider-sandbox.test.ts`) with no network or live account.
+ */
+export class TwilioNotificationProvider implements NotificationProvider {
+  readonly name = "twilio";
+  private readonly client: TwilioMessageClient;
+
+  constructor(accountSid: string, authToken: string, client?: TwilioMessageClient) {
+    this.client = client ?? (Twilio(accountSid, authToken) as unknown as TwilioMessageClient);
   }
 
   async send(input: SendMessageInput): Promise<SendMessageResult> {
