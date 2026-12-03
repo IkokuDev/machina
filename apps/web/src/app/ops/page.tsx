@@ -142,6 +142,8 @@ export default function OpsPage() {
         {" · "}
         <Link href="/ops/compliance">Compliance</Link>
         {" · "}
+        <Link href="/ops/technicians">PDI technicians</Link>
+        {" · "}
         <Link href="/ops/config">Configuration</Link>
         {" · "}
         <Link href="/ops/jobs">Background jobs</Link>

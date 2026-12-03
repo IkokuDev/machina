@@ -81,6 +81,38 @@ export const operatorCredentialSchema = z.object({
   assetId: nullableId,
 });
 
+/**
+ * PDI technician self-service contracts (pilot hardening, Part 2 §3–§6). A
+ * technician creates their own profile, lists the service areas they cover,
+ * uploads their qualifications/credentials and submits for verification. The
+ * review status is never accepted from the technician — only platform staff set
+ * it — matching the operator contracts.
+ */
+export const onboardingTechnicianSchema = z.object({
+  fullName: z.string().min(2).max(120),
+  phone: z.string().min(7).max(20).optional(),
+  supplierProfileId: nullableId,
+  primaryCityId: nullableId,
+  pdiFeeMinor: money.nullable().optional(),
+  serviceAreaCodes: z.array(z.string().min(1)).optional(),
+});
+
+export const updateOnboardingTechnicianSchema = z.object({
+  fullName: z.string().min(2).max(120).optional(),
+  primaryCityId: nullableId,
+  pdiFeeMinor: money.nullable().optional(),
+  serviceAreaCodes: z.array(z.string().min(1)).optional(),
+});
+
+export const technicianCredentialSchema = z.object({
+  credentialType: z.string().min(1).max(80),
+  number: z.string().max(80).nullable().optional(),
+  issuedBy: z.string().max(120).nullable().optional(),
+  issuedAt: z.coerce.date().nullable().optional(),
+  expiresAt: z.coerce.date().nullable().optional(),
+  assetId: nullableId,
+});
+
 export const onboardingMachineSchema = z.object({
   supplierProfileId: z.string().min(1),
   title: z.string().min(3).max(160),

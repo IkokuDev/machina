@@ -10,7 +10,7 @@ export interface AuthTokens {
 }
 
 /** Registration intent — routes a new account to the right onboarding path. */
-export type SignupIntent = "CUSTOMER" | "SUPPLIER" | "OPERATOR";
+export type SignupIntent = "CUSTOMER" | "SUPPLIER" | "OPERATOR" | "PDI_TECHNICIAN";
 
 export interface SignupProfile {
   fullName?: string;
@@ -263,12 +263,44 @@ export interface LowbedView {
   rates: { baseMinor: string; perTonMinor: string | null; currencyCode: string }[];
 }
 
+/** A PDI technician's qualification / inspection credential (Part 2 §5). */
+export interface TechnicianCredentialView {
+  id: string;
+  credentialType: string;
+  number: string | null;
+  issuedBy: string | null;
+  issuedAt: string | null;
+  expiresAt: string | null;
+  assetId: string | null;
+  status: string;
+  rejectionReason: string | null;
+}
+
+/** Self-service PDI technician profile (Part 2 §3–§6). */
+export interface TechnicianProfileView {
+  id: string;
+  supplierProfileId: string | null;
+  fullName: string;
+  phoneE164: string;
+  status: string;
+  primaryCityId: string | null;
+  pdiFeeMinor: string | null;
+  createdAt?: string;
+  credentials: TechnicianCredentialView[];
+  serviceAreas: { serviceArea: { code: string; name: string } }[];
+}
+
 export interface OnboardingOverview {
   suppliers: SupplierProfileView[];
   operators: OperatorProfileView[];
   machines: MachineListingView[];
   lowbeds: LowbedView[];
-  kyc: { suppliers: { supplierProfileId: string; kyc: KycResult }[]; operators: { operatorProfileId: string; kyc: KycResult }[] };
+  technicians: TechnicianProfileView[];
+  kyc: {
+    suppliers: { supplierProfileId: string; kyc: KycResult }[];
+    operators: { operatorProfileId: string; kyc: KycResult }[];
+    technicians: { technicianProfileId: string; kyc: KycResult }[];
+  };
 }
 
 /** Customer-safe operator selection card (§5.3). */
@@ -956,6 +988,21 @@ export const api = {
       body: input,
     }),
 
+  /** Platform-staff queue of PDI technicians, optionally filtered by status (Part 3 §8). */
+  supplyTechnicians: (params: { status?: string } = {}) => {
+    const qs = new URLSearchParams(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== "") as [string, string][],
+    ).toString();
+    return request<{ items: TechnicianProfileView[] }>(`/v1/supply/technicians${qs ? `?${qs}` : ""}`, { auth: true });
+  },
+
+  verifyTechnician: (technicianId: string, decision: "VERIFIED" | "REJECTED" | "SUSPENDED", reason?: string) =>
+    request<{ id: string; status: string }>(`/v1/supply/technicians/${technicianId}/verify`, {
+      method: "POST",
+      auth: true,
+      body: { decision, reason },
+    }),
+
   reviewDocument: (documentId: string, status: "APPROVED" | "REJECTED" | "EXPIRED", rejectionReason?: string) =>
     request<{ id: string; status: string }>(`/v1/supply/documents/${documentId}`, {
       method: "PATCH",
@@ -1108,6 +1155,54 @@ export const api = {
 
   submitOperatorProfile: (id: string) =>
     request<OperatorProfileView>(`/v1/onboarding/operators/${id}/submit`, { method: "POST", auth: true }),
+
+  // --- PDI technician onboarding (self-service, Part 2) --------------------
+  myTechnicians: () => request<{ items: TechnicianProfileView[] }>("/v1/onboarding/technicians", { auth: true }),
+
+  createTechnicianProfile: (input: {
+    fullName: string;
+    phone?: string;
+    supplierProfileId?: string | null;
+    primaryCityId?: string | null;
+    pdiFeeMinor?: string | null;
+    serviceAreaCodes?: string[];
+  }) => request<TechnicianProfileView>("/v1/onboarding/technicians", { method: "POST", auth: true, body: input }),
+
+  updateTechnicianProfile: (
+    id: string,
+    patch: {
+      fullName?: string;
+      primaryCityId?: string | null;
+      pdiFeeMinor?: string | null;
+      serviceAreaCodes?: string[];
+    },
+  ) => request<TechnicianProfileView>(`/v1/onboarding/technicians/${id}`, { method: "PATCH", auth: true, body: patch }),
+
+  addTechnicianCredential: (
+    id: string,
+    input: {
+      credentialType: string;
+      number?: string | null;
+      issuedBy?: string | null;
+      issuedAt?: string | null;
+      expiresAt?: string | null;
+      assetId?: string | null;
+    },
+  ) =>
+    request<TechnicianCredentialView>(`/v1/onboarding/technicians/${id}/credentials`, {
+      method: "POST",
+      auth: true,
+      body: input,
+    }),
+
+  deleteTechnicianCredential: (id: string, credentialId: string) =>
+    request<{ ok: boolean }>(`/v1/onboarding/technicians/${id}/credentials/${credentialId}`, {
+      method: "DELETE",
+      auth: true,
+    }),
+
+  submitTechnicianProfile: (id: string) =>
+    request<TechnicianProfileView>(`/v1/onboarding/technicians/${id}/submit`, { method: "POST", auth: true }),
 
   createMachineListing: (input: {
     supplierProfileId: string;

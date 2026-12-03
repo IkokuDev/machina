@@ -43,6 +43,13 @@ const ROLES: RoleOption[] = [
     body: "Create a professional profile with your skills, credentials and availability, and win operating work.",
     cta: "Join as an operator",
   },
+  {
+    id: "PDI_TECHNICIAN",
+    eyebrow: "Pre-delivery inspector",
+    title: "Join as a PDI technician",
+    body: "Carry out pre-delivery inspections: add your qualifications, credentials and service areas, then take inspection jobs.",
+    cta: "Join as a PDI technician",
+  },
 ];
 
 /** Where each role goes once their account exists. */
@@ -61,6 +68,11 @@ const NEXT_STEP: Record<SignupIntent, { href: string; label: string; blurb: stri
     href: "/partners",
     label: "Complete my operator profile",
     blurb: "Add your competencies, experience and credentials, then submit for verification.",
+  },
+  PDI_TECHNICIAN: {
+    href: "/technician",
+    label: "Build my technician profile",
+    blurb: "Your technician account is ready. Add your qualifications and credentials so operations can verify you for inspection work.",
   },
 };
 

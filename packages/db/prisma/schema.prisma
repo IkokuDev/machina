@@ -754,11 +754,37 @@ model TechnicianProfile {
 
   supplierProfile SupplierProfile?        @relation(fields: [supplierProfileId], references: [id])
   serviceAreas    TechnicianServiceArea[]
+  credentials     TechnicianCredential[]
   holds           AvailabilityHold[]
   bookings        Booking[]
   pdiOrders       PDIOrder[]
 
   @@map("technician_profile")
+}
+
+/// A PDI technician's qualification / inspection credential (pilot hardening,
+/// Part 2 §5). Mirrors `OperatorCredential` so the same verification vocabulary
+/// (PENDING/APPROVED/REJECTED/EXPIRED) applies. Only platform staff can set the
+/// review status; an expired required credential blocks new selection.
+model TechnicianCredential {
+  id                  String               @id @default(cuid())
+  technicianProfileId String
+  credentialType      String // references DocumentRequirement.code (scope TECHNICIAN)
+  number              String?
+  issuedBy            String?
+  issuedAt            DateTime?
+  expiresAt           DateTime?
+  assetId             String?
+  status              DocumentReviewStatus @default(PENDING)
+  reviewedById        String?
+  reviewedAt          DateTime?
+  rejectionReason     String?
+  createdAt           DateTime             @default(now())
+
+  technicianProfile TechnicianProfile @relation(fields: [technicianProfileId], references: [id])
+
+  @@index([technicianProfileId])
+  @@map("technician_credential")
 }
 
 model TechnicianServiceArea {

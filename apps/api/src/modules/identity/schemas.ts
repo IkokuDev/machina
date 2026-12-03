@@ -6,10 +6,10 @@ export const requestOtpSchema = z.object({
 
 /**
  * Registration intent, captured at account creation so a contractor, a machinery
- * owner and an operator each land on the right path instead of an ambiguous
- * customer dashboard (UX correction §2).
+ * owner, an operator and a PDI technician each land on the right path instead of
+ * an ambiguous customer dashboard (UX correction §2; pilot hardening Part 2 §3).
  */
-export const SIGNUP_INTENTS = ["CUSTOMER", "SUPPLIER", "OPERATOR"] as const;
+export const SIGNUP_INTENTS = ["CUSTOMER", "SUPPLIER", "OPERATOR", "PDI_TECHNICIAN"] as const;
 export type SignupIntent = (typeof SIGNUP_INTENTS)[number];
 
 export const verifyOtpSchema = z.object({

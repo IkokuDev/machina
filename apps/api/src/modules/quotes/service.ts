@@ -4,6 +4,7 @@ import { env } from "../../env.js";
 import type { AuthContext } from "../../plugins/auth.js";
 import { resolvePolicy } from "../../lib/policy.js";
 import { findConflicts, rentalDaysBetween, type ResourceConflict } from "../../lib/availability.js";
+import { technicianEligibility } from "../../lib/technician-eligibility.js";
 import { roundKm, roadDistanceKm } from "../../lib/geo/index.js";
 import { distanceZoneForCity } from "../locations/service.js";
 import { computeQuote, type PricingInput, type PricingResult } from "../pricing/engine.js";
@@ -159,6 +160,18 @@ export async function resolvePricingContext(app: FastifyInstance, quote: QuoteRo
     }
   } else if (operatorSource === "CUSTOMER_PROVIDED") {
     if (!quote.customerOperatorJson) issues.push("Provide the customer operator's details");
+  }
+
+  // --- Technician (pre-delivery inspection) --------------------------------
+  // A customer may select the technician who carries out the pre-delivery
+  // inspection. The selection is re-validated on the server (pilot hardening,
+  // Part 3 §9) so a stale, unverified, suspended or credential-expired
+  // technician can never be priced into a booking — a UI/directory filter alone
+  // is not enough. Availability conflicts are still reported by `findConflicts`
+  // when the hold is created, so this only gates identity/credential standing.
+  if (quote.technicianProfileId) {
+    const eligibility = await technicianEligibility(app, quote.technicianProfileId);
+    for (const issue of eligibility.issues) issues.push(issue.message);
   }
 
   // --- Attachments ---------------------------------------------------------

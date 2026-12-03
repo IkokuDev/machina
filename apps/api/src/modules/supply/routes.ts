@@ -22,6 +22,7 @@ import {
   updateOperatorSchema,
   verifyOperatorSchema,
   verifySupplierSchema,
+  verifyTechnicianSchema,
 } from "./schemas.js";
 
 /**
@@ -746,14 +747,57 @@ export async function supplyRoutes(app: FastifyInstance) {
     { preHandler: app.requirePermission("technician:read") },
     async (request, reply) => {
       const auth = request.auth!;
-      const query = parseOrThrow(cursorPaginationSchema, request.query);
+      const query = parseOrThrow(cursorPaginationSchema.extend({ status: verifyQueueStatus.optional() }), request.query);
       const technicians = await app.prisma.technicianProfile.findMany({
-        where: auth.isPlatformStaff ? undefined : { supplierProfile: { organisationId: { in: auth.organisationIds } } },
+        where: {
+          ...(auth.isPlatformStaff ? {} : { supplierProfile: { organisationId: { in: auth.organisationIds } } }),
+          ...(query.status ? { status: query.status } : {}),
+        },
+        include: {
+          credentials: { orderBy: { createdAt: "asc" } },
+          serviceAreas: { include: { serviceArea: { select: { code: true, name: true } } } },
+        },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         ...cursorArgs(query),
       });
       const page = toCursorPage(technicians, query.limit);
       return reply.send(jsonSafe({ items: page.items, nextCursor: page.nextCursor }));
+    },
+  );
+
+  /**
+   * Platform-staff verification decision on a PDI technician profile (pilot
+   * hardening, Part 3 §8). Verifying sets `status = VERIFIED`, which is exactly
+   * the condition the technician eligibility gate reads — so this decision is
+   * what makes (or unmakes) a technician assignable to inspections. Reject /
+   * suspend both remove the technician from selectable inventory without
+   * deleting their history.
+   */
+  app.post(
+    "/v1/supply/technicians/:id/verify",
+    { preHandler: app.requirePermission("technician:manage") },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const input = parseOrThrow(verifyTechnicianSchema, request.body);
+      const technician = await app.prisma.technicianProfile.findUnique({ where: { id } });
+      if (!technician) throw notFound("Technician not found");
+
+      const updated = await app.prisma.technicianProfile.update({
+        where: { id },
+        data: { status: input.decision },
+      });
+
+      await app.audit.record({
+        actorUserId: request.auth!.userId,
+        action: "technician.verification_decided",
+        entityType: "TechnicianProfile",
+        entityId: id,
+        before: { status: technician.status },
+        after: { status: updated.status },
+        reason: input.reason,
+      });
+
+      return reply.send(jsonSafe(updated));
     },
   );
 }

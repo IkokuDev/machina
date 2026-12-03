@@ -23,11 +23,14 @@ import {
   onboardingMachineSchema,
   onboardingOperatorSchema,
   onboardingSupplierSchema,
+  onboardingTechnicianSchema,
   operatorCredentialSchema,
   operatorExperienceSchema,
   supplierDocumentSchema,
+  technicianCredentialSchema,
   updateOnboardingMachineSchema,
   updateOnboardingOperatorSchema,
+  updateOnboardingTechnicianSchema,
 } from "./schemas.js";
 
 /**
@@ -62,6 +65,24 @@ async function requireOwnOperator(app: FastifyInstance, auth: AuthContext, opera
     if (supplier && auth.organisationIds.includes(supplier.organisationId)) return operator;
   }
   throw forbidden("You do not have access to this operator profile");
+}
+
+/**
+ * Ownership guard for a self-service PDI technician profile (Part 2 §3). A
+ * technician profile is owned either directly (`userId`) or by the supply
+ * organisation that added them (`supplierProfileId`). Platform staff always pass.
+ */
+async function requireOwnTechnician(app: FastifyInstance, auth: AuthContext, technicianId: string) {
+  const technician = await app.prisma.technicianProfile.findUnique({ where: { id: technicianId } });
+  if (!technician) throw notFound("Technician profile not found");
+  if (auth.isPlatformStaff || technician.userId === auth.userId) return technician;
+  if (technician.supplierProfileId) {
+    const supplier = await app.prisma.supplierProfile.findUnique({
+      where: { id: technician.supplierProfileId },
+    });
+    if (supplier && auth.organisationIds.includes(supplier.organisationId)) return technician;
+  }
+  throw forbidden("You do not have access to this technician profile");
 }
 
 async function requireOwnMachine(app: FastifyInstance, auth: AuthContext, machineId: string) {
@@ -323,6 +344,20 @@ export async function onboardingRoutes(app: FastifyInstance) {
       take: OVERVIEW_COLLECTION_CAP,
     });
 
+    const technicians = await app.prisma.technicianProfile.findMany({
+      where: auth.isPlatformStaff
+        ? undefined
+        : {
+            OR: [{ userId: auth.userId }, { supplierProfileId: { in: supplierIds } }],
+          },
+      include: {
+        credentials: { orderBy: { createdAt: "asc" } },
+        serviceAreas: { include: { serviceArea: { select: { code: true, name: true } } } },
+      },
+      orderBy: { createdAt: "asc" },
+      take: OVERVIEW_COLLECTION_CAP,
+    });
+
     const supplierKyc = await Promise.all(
       suppliers.map(async (s) => ({
         supplierProfileId: s.id,
@@ -333,6 +368,12 @@ export async function onboardingRoutes(app: FastifyInstance) {
       operators.map(async (o) => ({
         operatorProfileId: o.id,
         kyc: await kycForScope(app, "OPERATOR", o.credentials.map((c) => c.credentialType)),
+      })),
+    );
+    const technicianKyc = await Promise.all(
+      technicians.map(async (t) => ({
+        technicianProfileId: t.id,
+        kyc: await kycForScope(app, "TECHNICIAN", t.credentials.map((c) => c.credentialType)),
       })),
     );
 
@@ -351,7 +392,8 @@ export async function onboardingRoutes(app: FastifyInstance) {
           })),
         })),
         lowbeds,
-        kyc: { suppliers: supplierKyc, operators: operatorKyc },
+        technicians,
+        kyc: { suppliers: supplierKyc, operators: operatorKyc, technicians: technicianKyc },
       }),
     );
   });
@@ -779,6 +821,158 @@ export async function onboardingRoutes(app: FastifyInstance) {
   });
 
   // -------------------------------------------------------------------------
+  // PDI technicians — professional profile, credentials, service areas
+  // (Part 2 §3–§6). A technician self-services the same way an operator does:
+  // create a DRAFT profile, add qualifications + service areas, submit for
+  // verification. The account is never auto-published; only an operations
+  // verification decision (POST /v1/supply/technicians/:id/verify) sets
+  // VERIFIED, which is what makes the technician selectable for PDIs.
+  // -------------------------------------------------------------------------
+
+  app.post("/v1/onboarding/technicians", selfOnly, async (request, reply) => {
+    const auth = request.auth!;
+    const input = parseOrThrow(onboardingTechnicianSchema, request.body);
+
+    if (input.supplierProfileId) await assertSupplierAccess(app, auth, input.supplierProfileId);
+
+    const me = await app.prisma.user.findUniqueOrThrow({ where: { id: auth.userId } });
+    const phone = normalisePhone(input.phone ?? me.phoneE164);
+
+    const technician = await app.prisma.technicianProfile.create({
+      data: {
+        supplierProfileId: input.supplierProfileId ?? null,
+        userId: auth.userId,
+        fullName: input.fullName,
+        phoneE164: phone,
+        status: "DRAFT",
+        primaryCityId: input.primaryCityId ?? null,
+        pdiFeeMinor: input.pdiFeeMinor ?? null,
+      },
+    });
+
+    await replaceTechnicianServiceAreas(app, technician.id, input.serviceAreaCodes);
+
+    await app.audit.record({
+      actorUserId: auth.userId,
+      action: "technician.created",
+      entityType: "TechnicianProfile",
+      entityId: technician.id,
+      after: { fullName: technician.fullName, selfService: true },
+    });
+
+    return reply.code(201).send(jsonSafe(technician));
+  });
+
+  app.get("/v1/onboarding/technicians", selfOnly, async (request, reply) => {
+    const auth = request.auth!;
+    const query = parseOrThrow(cursorPaginationSchema, request.query);
+    const technicians = await app.prisma.technicianProfile.findMany({
+      where: auth.isPlatformStaff ? undefined : { userId: auth.userId },
+      include: {
+        credentials: { orderBy: { createdAt: "asc" } },
+        serviceAreas: { include: { serviceArea: true } },
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      ...cursorArgs(query),
+    });
+    const page = toCursorPage(technicians, query.limit);
+    return reply.send(jsonSafe({ items: page.items, nextCursor: page.nextCursor }));
+  });
+
+  app.patch("/v1/onboarding/technicians/:id", selfOnly, async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const input = parseOrThrow(updateOnboardingTechnicianSchema, request.body);
+    await requireOwnTechnician(app, auth, id);
+
+    const { serviceAreaCodes, ...scalar } = input;
+    const updated = await app.prisma.technicianProfile.update({ where: { id }, data: scalar });
+    if (serviceAreaCodes) await replaceTechnicianServiceAreas(app, id, serviceAreaCodes);
+
+    return reply.send(jsonSafe(updated));
+  });
+
+  app.post("/v1/onboarding/technicians/:id/credentials", selfOnly, async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const input = parseOrThrow(technicianCredentialSchema, request.body);
+    await requireOwnTechnician(app, auth, id);
+
+    const requirement = await app.prisma.documentRequirement.findFirst({
+      where: { scope: "TECHNICIAN", code: input.credentialType },
+    });
+    if (!requirement) throw badRequest(`Unknown technician credential type ${input.credentialType}`);
+    if (input.assetId) await assertOwnedAsset(app, auth, input.assetId);
+
+    const credential = await app.prisma.technicianCredential.create({
+      data: {
+        technicianProfileId: id,
+        credentialType: input.credentialType,
+        number: input.number ?? null,
+        issuedBy: input.issuedBy ?? null,
+        issuedAt: input.issuedAt ?? null,
+        expiresAt: input.expiresAt ?? null,
+        assetId: input.assetId ?? null,
+        status: "PENDING",
+      },
+    });
+
+    await app.audit.record({
+      actorUserId: auth.userId,
+      action: "technician.credential_uploaded",
+      entityType: "TechnicianCredential",
+      entityId: credential.id,
+      after: { credentialType: credential.credentialType },
+    });
+
+    return reply.code(201).send(jsonSafe(credential));
+  });
+
+  app.delete("/v1/onboarding/technicians/:id/credentials/:credentialId", selfOnly, async (request, reply) => {
+    const auth = request.auth!;
+    const { id, credentialId } = request.params as { id: string; credentialId: string };
+    await requireOwnTechnician(app, auth, id);
+    const credential = await app.prisma.technicianCredential.findFirst({
+      where: { id: credentialId, technicianProfileId: id },
+    });
+    if (!credential) throw notFound("Credential not found");
+    if (credential.status === "APPROVED") throw conflict("A reviewed credential cannot be removed");
+    await app.prisma.technicianCredential.delete({ where: { id: credentialId } });
+    return reply.send({ ok: true });
+  });
+
+  app.post("/v1/onboarding/technicians/:id/submit", selfOnly, async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const technician = await requireOwnTechnician(app, auth, id);
+    if (technician.status !== "DRAFT" && technician.status !== "REJECTED") {
+      throw conflict(`Technician in status ${technician.status} cannot be submitted`);
+    }
+
+    const credentials = await app.prisma.technicianCredential.findMany({ where: { technicianProfileId: id } });
+    const kyc = await kycForScope(app, "TECHNICIAN", credentials.map((c) => c.credentialType));
+    if (!kyc.complete) {
+      throw conflict("Complete the required technician KYC before submitting", { missing: kyc.missing });
+    }
+
+    const updated = await app.prisma.technicianProfile.update({
+      where: { id },
+      data: { status: "PENDING_VERIFICATION" },
+    });
+
+    await app.audit.record({
+      actorUserId: auth.userId,
+      action: "technician.submitted",
+      entityType: "TechnicianProfile",
+      entityId: id,
+      before: { status: technician.status },
+      after: { status: updated.status },
+    });
+
+    return reply.send(jsonSafe(updated));
+  });
+
+  // -------------------------------------------------------------------------
   // Machines (equipment listings) — photos + details + mobilisation lowbed
   // -------------------------------------------------------------------------
 
@@ -1010,6 +1204,17 @@ async function replaceServiceAreas(app: FastifyInstance, operatorProfileId: stri
     const area = await app.prisma.serviceArea.findFirst({ where: { code } });
     if (!area) continue;
     await app.prisma.operatorServiceArea.create({ data: { operatorProfileId, serviceAreaId: area.id } });
+  }
+}
+
+/** Replace the service-area coverage a PDI technician offers (Part 2 §6). */
+async function replaceTechnicianServiceAreas(app: FastifyInstance, technicianProfileId: string, areaCodes?: string[]) {
+  if (!areaCodes) return;
+  await app.prisma.technicianServiceArea.deleteMany({ where: { technicianProfileId } });
+  for (const code of areaCodes) {
+    const area = await app.prisma.serviceArea.findFirst({ where: { code } });
+    if (!area) continue;
+    await app.prisma.technicianServiceArea.create({ data: { technicianProfileId, serviceAreaId: area.id } });
   }
 }
 

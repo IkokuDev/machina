@@ -96,6 +96,61 @@ mobilisation window as an intervention.
 second approver is required. Do not bypass the milestone gate — an unapproved
 release is a scorecard failure (`unapproved_releases`).
 
+## PDI technician onboarding and verification
+
+A PDI technician self-onboards the same way an operator does, but the account is
+**never** made selectable merely because it was created. Only an operations
+verification decision sets `status = VERIFIED`, and only a `VERIFIED` technician
+with valid credentials can be assigned to an inspection.
+
+**Status vocabulary.** `DRAFT → PENDING_VERIFICATION → VERIFIED` (with
+`REJECTED` returning the profile to the technician for correction and
+`SUSPENDED` removing it from selectable inventory without deleting history).
+Each credential independently carries `PENDING → APPROVED / REJECTED / EXPIRED`.
+
+| Step | Route | Who | Permission |
+| --- | --- | --- | --- |
+| 1. Sign up choosing "PDI technician" | `POST /auth/verify-otp` with `intent: "PDI_TECHNICIAN"` (web: **`/signup`**) | Technician | — (public) |
+| 2. Create / resume the DRAFT profile | `POST /v1/onboarding/technicians`; `PATCH /v1/onboarding/technicians/:id` (web: **`/technician`**) | Technician | `onboarding:self` |
+| 3. List own profiles + KYC status | `GET /v1/onboarding/technicians`; `GET /v1/onboarding/me` (web: **`/technician`**) | Technician | `onboarding:self` |
+| 4. Add a qualification / credential (optional KYC asset via `POST /v1/assets`) | `POST /v1/onboarding/technicians/:id/credentials` (web: **`/technician`**) | Technician | `onboarding:self` |
+| 5. Submit for review | `POST /v1/onboarding/technicians/:id/submit` (web: **`/technician`**) | Technician | `onboarding:self` |
+| 6. Review and decide | `POST /v1/supply/technicians/:id/verify` (`{ decision: VERIFIED \| REJECTED \| SUSPENDED, reason? }`) (web: **`/ops/technicians`**) | Operations | `technician:manage` |
+| 7. Browse the queue | `GET /v1/supply/technicians` (optional `?status=`); `GET /v1/onboarding/requirements?scope=TECHNICIAN` (web: **`/ops/technicians`**) | Operations | `technician:read` |
+
+**Operations review checklist.** Before setting a technician to `VERIFIED`:
+
+- [ ] KYC identity document sighted and matching the named person.
+- [ ] Every **required** credential for the scope present (`TECHNICIAN` scope,
+      e.g. `TECHNICIAN_CERTIFICATION`) and its expiry in the future.
+- [ ] Service areas match where the technician will actually work (Abuja
+      corridors today).
+- [ ] Credential documents opened through the expiring signed URL
+      (`GET /v1/assets/:id/url`), never a public link.
+- [ ] If anything is missing: `REJECTED` with a reason, so the technician sees
+      exactly what to correct and can resubmit.
+
+Each decision writes an append-only `technician.verification_decided` audit
+event recording the actor, the before/after status and the reason. Submission
+writes `technician.submitted`; creation writes `technician.created`; each
+credential writes `technician.credential_uploaded`.
+
+**Selection is enforced on the server** (Parts 3 §9 and 4 §10) in a single
+eligibility gate used by both the customer order builder (quote selection) and
+operations (PDI assignment). A technician is selectable only when the profile is
+`VERIFIED`, holds no expired credential, and is not already committed to an
+overlapping booking. A customer, supplier or API client cannot bypass this by
+crafting a request — assignment returns `409` (`error.details.code =
+"TECHNICIAN_NOT_ELIGIBLE"`, with the individual issues: `TECHNICIAN_NOT_FOUND`,
+`TECHNICIAN_NOT_VERIFIED`, `TECHNICIAN_CREDENTIAL_EXPIRED`,
+`TECHNICIAN_UNAVAILABLE`).
+
+**Environment requirement.** Technicians upload KYC/credential **documents**.
+Documents are stored privately and served only through expiring signed URLs. Do
+not collect genuine production KYC until the production object-storage bucket is
+validated (see [object-storage.md](object-storage.md)); in the pilot, review from
+the seeded/held documentation the owner has collected.
+
 ## Technician pre-delivery inspection (PDI)
 
 The technician-facing inspection workflow, end to end. Every route needs an
@@ -174,11 +229,14 @@ command centre (`/ops`). Alerts never contain the document number or contents.
 - **No documents to warn about** is reported honestly (the sweep records a zero
   summary); it is not an error.
 
-> Only `ComplianceDocument.expiresAt` and `OperatorCredential.expiresAt` are
-> first-class expiry fields today. Machine, lowbed and technician records carry no
-> dedicated expiry column; their documents are covered where they are modelled as
-> a compliance document or credential. Adding expiry fields to those records is a
-> deferred enhancement (see *Known gaps*).
+> `ComplianceDocument.expiresAt`, `OperatorCredential.expiresAt` and
+> `TechnicianCredential.expiresAt` are first-class expiry fields today. The
+> technician credential expiry is enforced at selection time by the eligibility
+> gate (an expired credential blocks new assignments), but the scheduled
+> document-expiry sweep still only alerts on supplier compliance documents and
+> operator credentials — extending it to technician credentials is a deferred
+> enhancement (see *Known gaps*). Machine and lowbed records carry no dedicated
+> expiry column.
 
 ## The scorecard
 
@@ -267,7 +325,7 @@ pnpm typecheck
 pnpm db:migrate        # applies 20261201210000_add_pilot_tooling
 pnpm db:seed           # arms the pilot (cap 5, verified suppliers, PDI > ₦500,000)
 pnpm --filter @abuja/api test:unit   # pilot.test.ts, expiry.test.ts, payout-policy.test.ts, deep-links.test.ts
-pnpm --filter @abuja/api test:e2e    # pilot-tooling.test.ts, pdi-gate.test.ts, technician-pdi.test.ts, payout-release-guards.test.ts, document-expiry.test.ts
+pnpm --filter @abuja/api test:e2e    # pilot-tooling.test.ts, pdi-gate.test.ts, technician-onboarding.test.ts, technician-pdi.test.ts, payout-release-guards.test.ts, document-expiry.test.ts
 pnpm build
 ```
 
@@ -289,9 +347,10 @@ already-expired documents alert.
 
 ## Known gaps
 
-- Machine, lowbed and technician records carry no first-class document-expiry
-  column, so only supplier compliance documents and operator credentials feed the
-  expiry sweep today.
+- Technician credentials (`TechnicianCredential.expiresAt`) now block new
+  assignment when expired, but the scheduled document-expiry sweep does not yet
+  alert on them; only supplier compliance documents and operator credentials feed
+  the sweep today. Machine and lowbed records carry no dedicated expiry column.
 - The scorecard's auditability and unapproved-release figures are proxies
   (above); the hard financial controls live in Workstream F.
 - Object-storage retention purge and the scheduled digest remain deferred.

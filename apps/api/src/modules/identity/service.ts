@@ -147,13 +147,18 @@ export async function verifyOtp(app: FastifyInstance, input: VerifyOtpInput) {
  * Registration: create the user, the organisation that matches their stated
  * intent, their membership and their role. A contractor gets an INDIVIDUAL org
  * with the CUSTOMER role; a machinery owner gets a SUPPLIER org with
- * MACHINE_OWNER; an operator gets an INDIVIDUAL org with the OPERATOR role. All
- * three retain `onboarding:self` so they can still self-serve supply profiles.
+ * MACHINE_OWNER; an operator and a PDI technician each get an INDIVIDUAL org
+ * with their own role. All retain `onboarding:self` so they can still self-serve
+ * their supply/professional profile.
+ *
+ * Note (Part 2 §3): creating the account does NOT create or publish a
+ * professional profile. The technician must still self-onboard and pass review.
  */
 const INTENT_ACCOUNT: Record<SignupIntent, { type: OrganisationType; role: Role }> = {
   CUSTOMER: { type: "INDIVIDUAL", role: "CUSTOMER" },
   SUPPLIER: { type: "SUPPLIER", role: "MACHINE_OWNER" },
   OPERATOR: { type: "INDIVIDUAL", role: "OPERATOR" },
+  PDI_TECHNICIAN: { type: "INDIVIDUAL", role: "PDI_TECHNICIAN" },
 };
 
 async function createUserAccount(

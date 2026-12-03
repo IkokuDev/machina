@@ -19,6 +19,7 @@ import {
 } from "../../lib/offline/index.js";
 import { parseCheckInSms } from "../../lib/offline/sms.js";
 import { pdiDeepLink } from "../../lib/deep-links.js";
+import { technicianEligibility } from "../../lib/technician-eligibility.js";
 import { env } from "../../env.js";
 import { loadBooking, transitionBooking, type MilestoneStep } from "../bookings/service.js";
 
@@ -148,6 +149,25 @@ export async function schedulePdi(
   const booking = await loadBooking(app, auth, bookingId);
   if (["CANCELLED", "REFUNDED", "DECLINED", "EXPIRED", "COMPLETED"].includes(booking.status)) {
     throw conflict(`A ${booking.status} booking cannot be scheduled for PDI`);
+  }
+
+  // Server-side eligibility (pilot hardening, Part 4 §10). An unverified,
+  // suspended, credential-expired or already-committed technician can never be
+  // assigned to an inspection, whatever the caller's UI offered. Enforced for
+  // the technician being assigned *and* for one already carried over from the
+  // booking, so a stale selection is caught at assignment time.
+  const technicianProfileId = input.technicianProfileId ?? booking.technicianProfileId;
+  if (technicianProfileId) {
+    const eligibility = await technicianEligibility(app, technicianProfileId, {
+      excludeBookingId: booking.id,
+      window: { startAt: booking.startAt, endAt: booking.endAt },
+    });
+    if (!eligibility.eligible) {
+      throw conflict("The selected technician is not eligible for this inspection", {
+        code: "TECHNICIAN_NOT_ELIGIBLE",
+        issues: eligibility.issues,
+      });
+    }
   }
 
   const order = await upsertPdiOrder(app, booking, input);

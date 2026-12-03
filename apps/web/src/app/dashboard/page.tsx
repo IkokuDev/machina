@@ -92,6 +92,9 @@ export default function DashboardPage() {
           <Link href="/partners" className="ghost" style={{ textAlign: "center", padding: "11px 14px", border: "1px solid var(--border)", borderRadius: 10, flex: 1, minWidth: 150 }}>
             Partner workspace
           </Link>
+          <Link href="/technician" className="ghost" style={{ textAlign: "center", padding: "11px 14px", border: "1px solid var(--border)", borderRadius: 10, flex: 1, minWidth: 150 }}>
+            PDI technician
+          </Link>
           <Link href="/ops" className="ghost" style={{ textAlign: "center", padding: "11px 14px", border: "1px solid var(--border)", borderRadius: 10, flex: 1, minWidth: 150 }}>
             Command centre
           </Link>

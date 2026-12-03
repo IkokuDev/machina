@@ -133,4 +133,15 @@ export const createTechnicianSchema = z.object({
   pdiFeeMinor: z.union([z.string(), z.number()]).transform((v) => BigInt(v)).nullable().optional(),
 });
 
+/**
+ * Platform-staff verification decision for a PDI technician profile (pilot
+ * hardening, Part 3 §8). Publication/selectability is governed by
+ * `status === VERIFIED`, which is exactly what the technician eligibility gate
+ * reads, so approving here is what makes a technician assignable.
+ */
+export const verifyTechnicianSchema = z.object({
+  decision: z.enum(["VERIFIED", "REJECTED", "SUSPENDED"]),
+  reason: z.string().max(500).optional(),
+});
+
 export type CreateMachineInput = z.infer<typeof createMachineSchema>;
