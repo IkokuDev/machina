@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { getAccessToken } from "@/lib/api";
+import PlatformDisclaimer from "@/components/PlatformDisclaimer";
 
 const HERO_IMG =
   "https://coresg-normal.trae.ai/api/ide/v1/tool_text_to_image?prompt=" +
@@ -323,6 +324,7 @@ export default function HomePage() {
           <Link href="/directory">Directory</Link>
         </span>
         <span>Pilot coverage: Abuja FCT. Rates shown are indicative and confirmed on your quote.</span>
+      <PlatformDisclaimer variant="platform" />
       </footer>
     </main>
   );

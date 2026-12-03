@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { api, ApiError, clearTokens, getAccessToken, type CurrentUser } from "@/lib/api";
+import PlatformDisclaimer from "@/components/PlatformDisclaimer";
 
 type Machine = Awaited<ReturnType<typeof api.machines>>["items"][number];
 type City = Awaited<ReturnType<typeof api.cities>>["items"][number];
@@ -74,6 +75,8 @@ export default function DashboardPage() {
         <h1>Abuja Machinery</h1>
         <span>operations console</span>
       </div>
+
+      <PlatformDisclaimer variant="platform" />
 
       {error ? <div className="card"><div className="error">{error}</div></div> : null}
 

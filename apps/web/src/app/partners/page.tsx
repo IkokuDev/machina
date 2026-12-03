@@ -13,6 +13,7 @@ import {
   type KycResult,
   type OnboardingOverview,
 } from "@/lib/api";
+import PlatformDisclaimer from "@/components/PlatformDisclaimer";
 
 type City = { id: string; code: string; name: string };
 type Category = { code: string; name: string; classes: { code: string; name: string }[] };
@@ -524,6 +525,8 @@ export default function PartnersPage() {
             </button>
           </div>
 
+          <PlatformDisclaimer variant="supplier" />
+
           {/* ---------------- Owner ---------------- */}
           {tab === "owner" ? (
             <>
@@ -764,6 +767,8 @@ export default function PartnersPage() {
           {/* ---------------- Operator ---------------- */}
           {tab === "operator" ? (
             <>
+              <PlatformDisclaimer variant="operator" />
+
               {!operator ? (
                 <div className="card">
                   <h2>Create your operator profile</h2>

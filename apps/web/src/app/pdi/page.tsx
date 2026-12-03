@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { api, ApiError, clearTokens, getAccessToken, type PdiOrderView } from "@/lib/api";
+import PlatformDisclaimer from "@/components/PlatformDisclaimer";
 
 /**
  * Technician pre-delivery inspection workspace (pilot hardening, Part 2).
@@ -72,6 +73,9 @@ export default function PdiListPage() {
         <h1>Inspections</h1>
         <span>your assigned pre-delivery inspections</span>
       </div>
+
+      <PlatformDisclaimer variant="pdi" />
+
       <p className="muted">
         <Link href="/dashboard">← Dashboard</Link>
       </p>

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { api, ApiError, getAccessToken, setTokens, type SignupIntent } from "@/lib/api";
+import PlatformDisclaimer from "@/components/PlatformDisclaimer";
 
 /**
  * Account entry. Deliberately distinguishes "create an account" from "sign in"
@@ -169,6 +170,8 @@ export default function SignupPage() {
           <span>rental &amp; mobilisation</span>
         </div>
 
+        <PlatformDisclaimer variant="platform" />
+
         <div className="card">
           <span className="eyebrow">Account created</span>
           <h2 style={{ marginTop: 8 }}>{heading}</h2>
@@ -213,6 +216,8 @@ export default function SignupPage() {
 
       {stage === "role" ? (
         <>
+          <PlatformDisclaimer variant="platform" />
+
           <p className="muted">
             Create your account to get started. First, tell us what brings you here.
           </p>

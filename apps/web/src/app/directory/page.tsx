@@ -10,6 +10,7 @@ import {
   type DirectoryOperator,
 } from "@/lib/api";
 import { OperatorCard } from "@/components/OperatorCard";
+import PlatformDisclaimer from "@/components/PlatformDisclaimer";
 
 type City = { id: string; code: string; name: string };
 type Category = { code: string; name: string; classes: { code: string; name: string }[] };
@@ -97,6 +98,9 @@ export default function DirectoryPage() {
       <section className="section" style={{ paddingTop: 8 }}>
         <span className="eyebrow">Verified supply</span>
         <h2 className="heading">Build your perfect job, ingredient by ingredient</h2>
+
+        <PlatformDisclaimer variant="directory" />
+
         <p className="sub">
           Every operator and flatbed below has cleared document checks. Pick the operator who knows your
           equipment and the lowbed that will move it — exactly like building a sandwich, but for heavy machinery

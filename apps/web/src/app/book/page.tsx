@@ -15,6 +15,7 @@ import {
   type QuoteView,
 } from "@/lib/api";
 import { OperatorCard } from "@/components/OperatorCard";
+import PlatformDisclaimer from "@/components/PlatformDisclaimer";
 
 type OperatorSource = "PLATFORM" | "OWNER_MANDATED" | "CUSTOMER_PROVIDED";
 
@@ -477,6 +478,9 @@ export default function BookPage() {
         <h1>Build your equipment package</h1>
         <span>machine → operator → inspection → delivery → final price</span>
       </div>
+
+      <PlatformDisclaimer variant="booking" />
+
       <p className="muted">
         <Link href="/dashboard">← Dashboard</Link> · <Link href="/directory">Browse the directory</Link>
       </p>
@@ -754,6 +758,8 @@ export default function BookPage() {
 
           {step === 4 ? (
             <div className="card">
+              <PlatformDisclaimer variant="dispatch" />
+
               <span className="eyebrow">Step 4 of 5</span>
               <h2>Arrange delivery</h2>
               <p className="muted">
@@ -821,6 +827,8 @@ export default function BookPage() {
 
           {step === 5 ? (
             <div className="card">
+              <PlatformDisclaimer variant="payment" />
+
               <span className="eyebrow">Step 5 of 5</span>
               <h2>Review your final price</h2>
 
