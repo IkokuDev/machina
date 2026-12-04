@@ -25,6 +25,7 @@
     "typecheck:test": "pnpm --filter @abuja/api typecheck:test",
     "test": "pnpm -r test",
     "verify": "pnpm generate && pnpm prisma:validate && pnpm typecheck && pnpm typecheck:test && pnpm --filter @abuja/api test && pnpm build && pnpm --filter @abuja/api test:bundle",
+    "storage:check": "pnpm --filter @abuja/api storage:check",
     "smoke": "node scripts/smoke.mjs",
     "loadtest": "node scripts/loadtest.mjs",
     "perf:check": "LOAD_ENFORCE_TARGETS=1 node scripts/loadtest.mjs",

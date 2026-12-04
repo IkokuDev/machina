@@ -89,6 +89,7 @@ export default function TechnicianPage() {
     issuedBy: "",
     expiresAt: "",
   });
+  const [credFile, setCredFile] = useState<File | null>(null);
 
   const load = useCallback(async () => {
     const [mine, citiesRes, areasRes, reqs] = await Promise.all([
@@ -182,13 +183,29 @@ export default function TechnicianPage() {
     if (!technician) return;
     await run(async () => {
       if (!credentialForm.credentialType) throw new ApiError("VALIDATION", "Choose a credential type", 400);
+      // Upload the supporting certificate into private object storage first, then
+      // link it to the credential by assetId. Only the uploader and platform
+      // staff can read it back (server-enforced); it is never publicly served.
+      let assetId: string | null = null;
+      if (credFile) {
+        const dataBase64 = await readFileAsBase64(credFile);
+        const asset = await api.uploadAsset({
+          kind: "DOCUMENT",
+          fileName: credFile.name,
+          mimeType: credFile.type || "application/pdf",
+          dataBase64,
+        });
+        assetId = asset.id;
+      }
       await api.addTechnicianCredential(technician.id, {
         credentialType: credentialForm.credentialType,
         number: credentialForm.number || null,
         issuedBy: credentialForm.issuedBy || null,
         expiresAt: credentialForm.expiresAt ? new Date(credentialForm.expiresAt).toISOString() : null,
+        assetId,
       });
       setCredentialForm({ credentialType: "", number: "", issuedBy: "", expiresAt: "" });
+      setCredFile(null);
       await load();
     }, "Credential recorded.");
   }
@@ -349,6 +366,7 @@ export default function TechnicianPage() {
                     <span className="k">
                       {requirements.find((r) => r.code === c.credentialType)?.name ?? c.credentialType}
                       {c.expiresAt ? <span className="muted"> · expires {c.expiresAt.slice(0, 10)}</span> : null}
+                      <span className="muted"> · {c.assetId ? "file attached" : "no file"}</span>
                     </span>
                     <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
                       <span className={`status ${c.status}`}>{c.status}</span>
@@ -413,6 +431,18 @@ export default function TechnicianPage() {
                     />
                   </div>
                 </div>
+                <label htmlFor="tech-cred-file">Supporting document (photo or PDF)</label>
+                <input
+                  id="tech-cred-file"
+                  type="file"
+                  accept="image/*,application/pdf"
+                  onChange={(e) => setCredFile(e.target.files?.[0] ?? null)}
+                />
+                <p className="hint">
+                  {credFile
+                    ? `Selected: ${credFile.name}`
+                    : "Attach your certificate or licence — it is stored privately and only you and reviewers can open it."}
+                </p>
                 <button className="ghost" onClick={addCredential} disabled={busy}>
                   Record credential
                 </button>

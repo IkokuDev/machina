@@ -15,7 +15,8 @@
     "test": "pnpm test:unit && pnpm test:e2e",
     "test:unit": "node --import tsx --test test/unit/*.test.ts",
     "test:e2e": "node --import tsx --test --test-concurrency=1 test/e2e/*.test.ts",
-    "test:bundle": "node scripts/check-bundle.mjs"
+    "test:bundle": "node scripts/check-bundle.mjs",
+    "storage:check": "tsx scripts/storage-readiness-check.ts"
   },
   "dependencies": {
     "@abuja/db": "workspace:*",

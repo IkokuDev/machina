@@ -70,9 +70,11 @@ export default function PartnersPage() {
   const [directoryLowbeds, setDirectoryLowbeds] = useState<DirectoryLowbed[]>([]);
   const [supplierReqs, setSupplierReqs] = useState<Requirement[]>([]);
   const [operatorReqs, setOperatorReqs] = useState<Requirement[]>([]);
+  const [lowbedReqs, setLowbedReqs] = useState<Requirement[]>([]);
 
   const [supplierForm, setSupplierForm] = useState({ displayName: "", type: "MACHINE_OWNER", cityCode: "ABUJA" });
-  const [docForm, setDocForm] = useState({ docCode: "", number: "" });
+  const [docForm, setDocForm] = useState({ docCode: "", number: "", expiresAt: "" });
+  const [docFile, setDocFile] = useState<File | null>(null);
   const [machineForm, setMachineForm] = useState({
     title: "",
     categoryCode: "",
@@ -91,7 +93,8 @@ export default function PartnersPage() {
     classCodes: [] as string[],
     serviceAreaCodes: [] as string[],
   });
-  const [credentialForm, setCredentialForm] = useState({ credentialType: "", number: "" });
+  const [credentialForm, setCredentialForm] = useState({ credentialType: "", number: "", expiresAt: "" });
+  const [credFile, setCredFile] = useState<File | null>(null);
   const [profileForm, setProfileForm] = useState({
     headline: "",
     summary: "",
@@ -121,7 +124,7 @@ export default function PartnersPage() {
     }
     void (async () => {
       try {
-        const [me, citiesRes, categoriesRes, areasRes, lowbedsRes, supReqs, opReqs] = await Promise.all([
+        const [me, citiesRes, categoriesRes, areasRes, lowbedsRes, supReqs, opReqs, lbReqs] = await Promise.all([
           api.onboardingMe(),
           api.cities(),
           api.categories(),
@@ -129,6 +132,7 @@ export default function PartnersPage() {
           api.directoryLowbeds(),
           api.onboardingRequirements("SUPPLIER"),
           api.onboardingRequirements("OPERATOR"),
+          api.onboardingRequirements("LOWBED"),
         ]);
         setOverview(me);
         setCities(citiesRes.items);
@@ -137,6 +141,7 @@ export default function PartnersPage() {
         setDirectoryLowbeds(lowbedsRes.items);
         setSupplierReqs(supReqs.items);
         setOperatorReqs(opReqs.items);
+        setLowbedReqs(lbReqs.items);
         if (categoriesRes.items[0]) {
           setMachineForm((f) => ({
             ...f,
@@ -163,6 +168,24 @@ export default function PartnersPage() {
   const operator = overview?.operators[0] ?? null;
   const operatorKyc: KycResult | null =
     overview && operator ? overview.kyc.operators.find((o) => o.operatorProfileId === operator.id)?.kyc ?? null : null;
+
+  // Lowbed compliance documents (scope LOWBED: vehicle registration, haulage
+  // insurance) are stored against the owner's supplier profile, so we derive the
+  // checklist client-side from the supplier's documents.
+  const lowbedDocs = (supplier?.documents ?? []).filter((d) => lowbedReqs.some((r) => r.code === d.docCode));
+  const lowbedKyc: KycResult | null =
+    supplier && lowbedReqs.length > 0
+      ? {
+          requirements: lowbedReqs.map((r) => ({
+            code: r.code,
+            name: r.name,
+            isRequired: r.isRequired,
+            provided: lowbedDocs.some((d) => d.docCode === r.code),
+          })),
+          missing: lowbedReqs.filter((r) => r.isRequired && !lowbedDocs.some((d) => d.docCode === r.code)).map((r) => r.code),
+          complete: lowbedReqs.filter((r) => r.isRequired).every((r) => lowbedDocs.some((d) => d.docCode === r.code)),
+        }
+      : null;
 
   const machineClassOptions = useMemo(
     () => categories.find((c) => c.code === machineForm.categoryCode)?.classes ?? [],
@@ -237,8 +260,28 @@ export default function PartnersPage() {
     if (!supplier) return;
     await run(async () => {
       if (!docForm.docCode) throw new ApiError("VALIDATION", "Choose a document type", 400);
-      await api.addSupplierDocument(supplier.id, { docCode: docForm.docCode, number: docForm.number || null });
-      setDocForm({ docCode: "", number: "" });
+      // A KYC document is stored in private object storage: the file is uploaded
+      // as a DOCUMENT asset first, then linked to the record by assetId. Only the
+      // uploader and platform staff can read it back (server-enforced).
+      let assetId: string | null = null;
+      if (docFile) {
+        const dataBase64 = await readFileAsBase64(docFile);
+        const asset = await api.uploadAsset({
+          kind: "DOCUMENT",
+          fileName: docFile.name,
+          mimeType: docFile.type || "application/pdf",
+          dataBase64,
+        });
+        assetId = asset.id;
+      }
+      await api.addSupplierDocument(supplier.id, {
+        docCode: docForm.docCode,
+        number: docForm.number || null,
+        expiresAt: docForm.expiresAt ? new Date(docForm.expiresAt).toISOString() : null,
+        assetId,
+      });
+      setDocForm({ docCode: "", number: "", expiresAt: "" });
+      setDocFile(null);
       await refresh();
     }, "Document recorded.");
   }
@@ -326,11 +369,27 @@ export default function PartnersPage() {
     if (!operator) return;
     await run(async () => {
       if (!credentialForm.credentialType) throw new ApiError("VALIDATION", "Choose a credential type", 400);
+      // Upload the supporting document into private object storage first, then
+      // link it to the credential (see addSupplierDoc for the access rules).
+      let assetId: string | null = null;
+      if (credFile) {
+        const dataBase64 = await readFileAsBase64(credFile);
+        const asset = await api.uploadAsset({
+          kind: "DOCUMENT",
+          fileName: credFile.name,
+          mimeType: credFile.type || "application/pdf",
+          dataBase64,
+        });
+        assetId = asset.id;
+      }
       await api.addOperatorCredential(operator.id, {
         credentialType: credentialForm.credentialType,
         number: credentialForm.number || null,
+        expiresAt: credentialForm.expiresAt ? new Date(credentialForm.expiresAt).toISOString() : null,
+        assetId,
       });
-      setCredentialForm({ credentialType: "", number: "" });
+      setCredentialForm({ credentialType: "", number: "", expiresAt: "" });
+      setCredFile(null);
       await refresh();
     }, "Credential recorded.");
   }
@@ -537,7 +596,10 @@ export default function PartnersPage() {
                   <div style={{ marginTop: 12 }}>
                     {supplier.documents.map((d) => (
                       <div className="row" key={d.id}>
-                        <span className="k">{supplierReqs.find((r) => r.code === d.docCode)?.name ?? d.docCode}</span>
+                        <span className="k">
+                          {supplierReqs.find((r) => r.code === d.docCode)?.name ?? d.docCode}
+                          <span className="muted"> · {d.assetId ? "file attached" : "no file"}</span>
+                        </span>
                         <span className={`status ${d.status}`}>{d.status}</span>
                       </div>
                     ))}
@@ -568,6 +630,33 @@ export default function PartnersPage() {
                         />
                       </div>
                     </div>
+                    <div className="field-row">
+                      <div>
+                        <label htmlFor="doc-expiry">Expiry date (if it has one)</label>
+                        <input
+                          id="doc-expiry"
+                          type="date"
+                          value={docForm.expiresAt}
+                          onChange={(e) => setDocForm({ ...docForm, expiresAt: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="doc-file">Document file (photo or PDF)</label>
+                        <input
+                          id="doc-file"
+                          type="file"
+                          accept="image/*,application/pdf"
+                          disabled={busy}
+                          onChange={(e) => {
+                            setDocFile(e.target.files?.[0] ?? null);
+                            e.target.value = "";
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <p className="hint">
+                      {docFile ? `Selected: ${docFile.name}` : "Choose the document itself — it is stored privately and only you and reviewers can open it."}
+                    </p>
                     <button className="ghost" onClick={addSupplierDoc} disabled={busy}>
                       Record document
                     </button>
@@ -1124,6 +1213,94 @@ export default function PartnersPage() {
           {/* ---------------- Lowbed ---------------- */}
           {tab === "lowbed" ? (
             <>
+              <div className="card">
+                <h2>Flatbed compliance documents</h2>
+                {!supplier ? (
+                  <p className="hint">
+                    Create your supply profile first (Machinery Owner tab) — flatbed registration and haulage insurance are
+                    recorded against it.
+                  </p>
+                ) : (
+                  <>
+                    {lowbedKyc ? <Checklist kyc={lowbedKyc} /> : null}
+                    {lowbedDocs.length > 0 ? (
+                      <div style={{ marginTop: 12 }}>
+                        {lowbedDocs.map((d) => (
+                          <div className="row" key={d.id}>
+                            <span className="k">
+                              {lowbedReqs.find((r) => r.code === d.docCode)?.name ?? d.docCode}
+                              <span className="muted"> · {d.assetId ? "file attached" : "no file"}</span>
+                            </span>
+                            <span className={`status ${d.status}`}>{d.status}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                    {supplier.status === "DRAFT" || supplier.status === "REJECTED" ? (
+                      <>
+                        <div className="field-row" style={{ marginTop: 12 }}>
+                          <div>
+                            <label htmlFor="lb-doc-code">Document</label>
+                            <select
+                              id="lb-doc-code"
+                              value={docForm.docCode}
+                              onChange={(e) => setDocForm({ ...docForm, docCode: e.target.value })}
+                            >
+                              <option value="">Select…</option>
+                              {lowbedReqs.map((r) => (
+                                <option key={r.code} value={r.code}>{r.name}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label htmlFor="lb-doc-number">Number / reference</label>
+                            <input
+                              id="lb-doc-number"
+                              value={docForm.number}
+                              onChange={(e) => setDocForm({ ...docForm, number: e.target.value })}
+                            />
+                          </div>
+                        </div>
+                        <div className="field-row">
+                          <div>
+                            <label htmlFor="lb-doc-expiry">Expiry date (if it has one)</label>
+                            <input
+                              id="lb-doc-expiry"
+                              type="date"
+                              value={docForm.expiresAt}
+                              onChange={(e) => setDocForm({ ...docForm, expiresAt: e.target.value })}
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="lb-doc-file">Document file (photo or PDF)</label>
+                            <input
+                              id="lb-doc-file"
+                              type="file"
+                              accept="image/*,application/pdf"
+                              disabled={busy}
+                              onChange={(e) => {
+                                setDocFile(e.target.files?.[0] ?? null);
+                                e.target.value = "";
+                              }}
+                            />
+                          </div>
+                        </div>
+                        <p className="hint">
+                          {docFile
+                            ? `Selected: ${docFile.name}`
+                            : "Attach your vehicle registration or haulage insurance — it is stored privately and only you and reviewers can open it."}
+                        </p>
+                        <button className="ghost" onClick={addSupplierDoc} disabled={busy}>
+                          Record document
+                        </button>
+                      </>
+                    ) : (
+                      <p className="hint">Under review — contact operations to replace a rejected document.</p>
+                    )}
+                  </>
+                )}
+              </div>
+
               <div className="card">
                 <h2>Register a flatbed truck</h2>
                 <p className="muted">
