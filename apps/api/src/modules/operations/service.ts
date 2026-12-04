@@ -116,7 +116,7 @@ async function upsertPdiOrder(
 async function notifyPdiScheduled(
   app: FastifyInstance,
   booking: { id: string; reference: string },
-  order: { id: string; technicianProfileId: string | null },
+  order: { id: string; technicianProfileId: string | null; scheduledAt: Date | null },
 ) {
   if (!order.technicianProfileId) return;
   const tech = await app.prisma.technicianProfile.findUnique({ where: { id: order.technicianProfileId } });
@@ -124,11 +124,18 @@ async function notifyPdiScheduled(
   const template = await app.prisma.notificationTemplate.findUnique({
     where: { key_channel: { key: "pdi.scheduled", channel: "WHATSAPP" } },
   });
+  // The seed template renders `{{scheduledAt}}`; supply it so the message never
+  // reads "scheduled for .". The order always carries a scheduled time, but fall
+  // back to a readable phrase if it is ever null.
+  const scheduledAt = order.scheduledAt
+    ? `${order.scheduledAt.toISOString().slice(0, 16).replace("T", " ")} UTC`
+    : "the agreed time";
   await dispatchNotification(app, {
     channel: "WHATSAPP",
     to: tech.phoneE164,
     body: renderTemplate(template?.body ?? "PDI for booking {{reference}} scheduled. Complete the checklist: {{link}}", {
       reference: booking.reference,
+      scheduledAt,
       // The destination route authenticates the visitor, so a forwarded link
       // reveals nothing on its own (pilot hardening, Part 2).
       link: pdiDeepLink(env.WEB_PUBLIC_URL, order.id),
