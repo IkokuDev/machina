@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { badRequest, newId, notFound } from "@abuja/shared";
-import { env, isProduction } from "../../env.js";
+import { env, isPresentation, isProduction } from "../../env.js";
 import { jsonSafe } from "../../lib/json.js";
 import { parseOrThrow } from "../../lib/http.js";
 import { cursorArgs, cursorPaginationSchema, toCursorPage } from "../../lib/pagination.js";
@@ -270,18 +270,25 @@ export async function paymentRoutes(app: FastifyInstance) {
   // Development helper so the mock provider's redirect target resolves. Two
   // independent gates: the mock provider must be selected *and* we must not be
   // in production, so a route that was accidentally left registered can never
-  // serve a fake checkout to a real customer.
-  if (!isProduction && env.PAYMENTS_PROVIDER !== "paystack") {
+  // serve a fake checkout to a real customer. Presentation Mode forces the mock
+  // provider regardless of PAYMENTS_PROVIDER, so it is admitted explicitly here
+  // (and can never run in production — the env guard refuses that combination).
+  if (!isProduction && (env.PAYMENTS_PROVIDER !== "paystack" || isPresentation)) {
     app.get("/v1/payments/mock-checkout", async (request, reply) => {
       const query = request.query as { reference?: string };
       const reference = query.reference ?? newId("mockref");
+      const heading = isPresentation ? "Demo payment — no money will be charged." : "Mock checkout";
       return reply
         .type("text/html")
         .send(
           `<!doctype html><html><body style="font-family:sans-serif;padding:2rem">` +
-            `<h2>Mock checkout</h2><p>Provider: <b>mock</b>. No money moves here.</p>` +
+            `<h2>${heading}</h2>` +
+            `<p>Provider: <b>mock</b>. No money moves here and no card is charged.</p>` +
             `<p>Reference: <code>${reference}</code></p>` +
-            `<p>Payment provider is set to <code>mock</code>. Set <code>PAYMENTS_PROVIDER=paystack</code> to go live.</p>` +
+            (isPresentation
+              ? `<p>Presentation Mode: this is a simulated payment. Return to the app and choose ` +
+                `<b>I've paid — verify</b> to demonstrate a confirmed payment.</p>`
+              : `<p>Payment provider is set to <code>mock</code>. Set <code>PAYMENTS_PROVIDER=paystack</code> to go live.</p>`) +
             `</body></html>`,
         );
     });

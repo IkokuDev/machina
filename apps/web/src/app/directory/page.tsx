@@ -81,7 +81,7 @@ export default function DirectoryPage() {
     <main className="site">
       <nav className="nav">
         <div className="brand">
-          <h1>Abuja Machinery</h1>
+          <h1>Rivet</h1>
           <span>supply directory</span>
         </div>
         <div className="nav-links">
@@ -202,7 +202,7 @@ export default function DirectoryPage() {
       </section>
 
       <footer className="site-footer">
-        <span>© {new Date().getFullYear()} Abuja Machinery — supply directory.</span>
+        <span>© {new Date().getFullYear()} Rivet — supply directory.</span>
         <span>Only verified, document-checked supply is listed.</span>
       </footer>
     </main>

@@ -174,3 +174,56 @@ test("a deployed environment with no error sink is a warning, not fatal", () => 
   assert.match(result.stderr, /not shipped to an error tracker/);
   assert.doesNotMatch(result.stderr, /refused to start/i);
 });
+
+// --- Presentation / demo mode (APP_MODE) -----------------------------------
+// The single most important safety property: a demo build can never be mistaken
+// for — or silently weaken — the live path.
+
+test("Presentation Mode refuses to start in production", () => {
+  assertRefused(
+    boot({ APP_MODE: "presentation" }),
+    "APP_MODE=presentation must never run in production",
+  );
+});
+
+test("Presentation Mode refuses to start in production even when only NODE_ENV=production", () => {
+  assertRefused(
+    boot({ APP_ENV: "local", NODE_ENV: "production", APP_MODE: "presentation" }),
+    "APP_MODE=presentation must never run in production",
+  );
+});
+
+test("Presentation Mode boots cleanly in a non-production environment", () => {
+  const result = boot({ NODE_ENV: "development", APP_ENV: "local", APP_MODE: "presentation" });
+  assert.equal(result.code, 0, `expected exit 0, got ${result.code}\n${result.stderr}`);
+  assert.doesNotMatch(result.stderr, /refused to start/i);
+});
+
+test("Presentation Mode never treats a missing live credential as fatal", () => {
+  const result = boot({
+    NODE_ENV: "development",
+    APP_ENV: "local",
+    APP_MODE: "presentation",
+    PAYMENTS_PROVIDER: "paystack",
+    PAYSTACK_SECRET_KEY: undefined,
+    NOTIFICATIONS_PROVIDER: "twilio",
+  });
+  assert.equal(result.code, 0, `expected exit 0, got ${result.code}\n${result.stderr}`);
+  assert.doesNotMatch(result.stderr, /refused to start/i);
+  // The live selections are ignored, and that overriding is surfaced.
+  assert.match(result.stderr, /APP_MODE=presentation ignores live payments/);
+});
+
+test("a missing APP_MODE is never interpreted as Presentation Mode", () => {
+  const result = boot({ NODE_ENV: "development", APP_ENV: "local", APP_MODE: undefined });
+  assert.equal(result.code, 0, `expected exit 0, got ${result.code}\n${result.stderr}`);
+  assert.doesNotMatch(result.stderr, /APP_MODE=presentation/);
+});
+
+test("the production local-storage guard still stands (no silent fallback)", () => {
+  // Regression guard: even with Presentation Mode off, local storage is refused.
+  assertRefused(
+    boot({ OBJECT_STORAGE_DRIVER: "local" }),
+    "OBJECT_STORAGE_DRIVER must not be 'local' in production",
+  );
+});

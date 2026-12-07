@@ -16,6 +16,12 @@ import {
 } from "@/lib/api";
 import { OperatorCard } from "@/components/OperatorCard";
 import PlatformDisclaimer from "@/components/PlatformDisclaimer";
+import PresentationNotice from "@/components/PresentationNotice";
+import { MobilisationStepper, type MobilisationStep, type StepState } from "@/components/MobilisationStepper";
+import { PersistentOrderSummary } from "@/components/PersistentOrderSummary";
+import { StatusBadge } from "@/components/StatusBadge";
+import { RoleCommandShell } from "@/components/RoleCommandShell";
+import { isPresentationMode } from "@/lib/mode";
 
 type OperatorSource = "PLATFORM" | "OWNER_MANDATED" | "CUSTOMER_PROVIDED";
 
@@ -467,13 +473,31 @@ export default function BookPage() {
   const estimatedTotal = quote && !quoteStale ? quote.pricing?.customerTotalMinor ?? null : null;
 
   if (loading) {
-    return <main className="shell"><p className="muted">Loading your order…</p></main>;
+    return <RoleCommandShell><p className="muted">Loading your order…</p></RoleCommandShell>;
   }
 
   const currentMeta = STEPS[step - 1];
 
+  // Derive visual step states from the existing order-builder logic. This does
+  // NOT invent a new state machine — it maps the existing stepProblem() result
+  // and current step position to presentation-only states.
+  const mobilisationSteps: MobilisationStep[] = STEPS.map((s) => {
+    let state: StepState = "upcoming";
+    if (step > s.n) {
+      state = "completed";
+    } else if (step === s.n) {
+      const problem = stepProblem(s.n);
+      if (problem) {
+        state = s.n === 5 && quote?.issues.length ? "error" : "missing";
+      } else {
+        state = "current";
+      }
+    }
+    return { n: s.n, short: s.short, title: s.title, state };
+  });
+
   return (
-    <main className="shell wide">
+    <RoleCommandShell>
       <div className="brand">
         <h1>Build your equipment package</h1>
         <span>machine → operator → inspection → delivery → final price</span>
@@ -485,20 +509,11 @@ export default function BookPage() {
         <Link href="/dashboard">← Dashboard</Link> · <Link href="/directory">Browse the directory</Link>
       </p>
 
-      <div className="stepper" role="tablist" aria-label="Order steps">
-        {STEPS.map((s) => (
-          <button
-            key={s.n}
-            type="button"
-            className={`step-chip ${step === s.n ? "active" : ""} ${step > s.n ? "done" : ""}`}
-            onClick={() => jumpTo(s.n)}
-            disabled={busy}
-          >
-            <span className="n">{step > s.n ? "✓" : s.n}</span>
-            <span>{s.short}</span>
-          </button>
-        ))}
-      </div>
+      <MobilisationStepper
+        steps={mobilisationSteps}
+        onNavigate={jumpTo}
+        busy={busy}
+      />
 
       {draftResumed ? (
         <div className="devcode">We restored your saved order — you&apos;re continuing where you left off.</div>
@@ -530,7 +545,7 @@ export default function BookPage() {
                       <div className="machine-body">
                         <div className="item-head">
                           <strong>{m.title}</strong>
-                          <span className="badge-status">{m.status === "PUBLISHED" ? "Verified" : m.status}</span>
+                          <StatusBadge status={m.status} category="machine" />
                         </div>
                         <p className="hint" style={{ marginTop: 4 }}>
                           {m.category.name} · {m.class.name} · supplied by {m.supplier.displayName}
@@ -832,6 +847,14 @@ export default function BookPage() {
               <span className="eyebrow">Step 5 of 5</span>
               <h2>Review your final price</h2>
 
+              {isPresentationMode ? (
+                <PresentationNotice title="Demo payment — no money will be charged">
+                  This is a simulated payment screen. It can demonstrate payment ready, processing,
+                  confirmed (for demonstration) and failed (for demonstration). No card is charged and
+                  no payout is released. Prices shown are illustrative, not a live booking.
+                </PresentationNotice>
+              ) : null}
+
               {quote && quote.issues.length > 0 ? (
                 <div className="error">{quote.issues.join("; ")}</div>
               ) : null}
@@ -895,7 +918,7 @@ export default function BookPage() {
               {booking ? (
                 <div className="item" style={{ marginTop: 16 }}>
                   <h3 style={{ marginTop: 0 }}>Order {booking.reference}</h3>
-                  <div className="row"><span className="k">Status</span><span>{booking.status}</span></div>
+                  <div className="row"><span className="k">Status</span><StatusBadge status={booking.status} category="booking" /></div>
                   <div className="row"><span className="k">Total</span><span>{naira(booking.totals.customerTotalMinor)}</span></div>
                   <div className="row">
                     <span className="k">Window</span>
@@ -904,7 +927,7 @@ export default function BookPage() {
                   {booking.participants.map((p) => (
                     <div className="row" key={p.id}>
                       <span className="k">{p.partyType} · {p.displayName}</span>
-                      <span>{p.status}</span>
+                      <StatusBadge status={p.status} category="participant" />
                     </div>
                   ))}
                   {booking.status === "AWAITING_PAYMENT" ? (
@@ -941,51 +964,21 @@ export default function BookPage() {
           </div>
         </div>
 
-        <aside className="builder-aside">
-          <details className="card" open>
-            <summary style={{ cursor: "pointer", fontWeight: 600 }}>
-              Your order · {currentMeta.short}
-            </summary>
-            <div className="summary-line">
-              <span className="k">Machine</span>
-              <span>{selected ? selected.title : "Not chosen"}</span>
-            </div>
-            <div className="summary-line">
-              <span className="k">Hire window</span>
-              <span>{formatDate(startDate)} → {formatDate(endDate)}</span>
-            </div>
-            <div className="summary-line">
-              <span className="k">Operator</span>
-              <span>{operatorSummary}</span>
-            </div>
-            <div className="summary-line">
-              <span className="k">Inspection</span>
-              <span>{includePdi ? "PDI added" : "Not added"}</span>
-            </div>
-            <div className="summary-line">
-              <span className="k">Delivery</span>
-              <span>{includeLowbed ? (selectedLowbed ? `${selectedLowbed.plateNumber} (${selectedLowbed.payloadTons}t)` : "Lowbed added") : "Not added"}</span>
-            </div>
-            <div className="summary-line">
-              <span className="k">Site</span>
-              <span>{site ? site.label : siteQuery || "Not pinned"}</span>
-            </div>
-            <div className="summary-total">
-              <span>Estimated total</span>
-              <span>{estimatedTotal ? naira(estimatedTotal) : "—"}</span>
-            </div>
-            <p className="hint">
-              {estimatedTotal
-                ? "Provisional until all parties confirm."
-                : "Continue to the final step to see your itemised price."}
-            </p>
-            <p className="badge-status">
-              {savedAt ? `Draft saved ${new Date(savedAt).toLocaleTimeString()}` : "Draft not saved yet"}
-            </p>
-            <p className="hint"><Link href="/dashboard">Save & leave</Link></p>
-          </details>
-        </aside>
+        <PersistentOrderSummary
+          currentStep={step}
+          stepLabel={currentMeta.short}
+          machine={selected?.title ?? null}
+          hireWindow={`${formatDate(startDate)} → ${formatDate(endDate)}`}
+          operator={operatorSummary}
+          pdiAdded={includePdi}
+          delivery={includeLowbed ? (selectedLowbed ? `${selectedLowbed.plateNumber} (${selectedLowbed.payloadTons}t)` : "Lowbed added") : null}
+          site={site ? site.label : siteQuery || null}
+          quote={quote}
+          stale={quoteStale}
+          savedAt={savedAt}
+        />
       </div>
-    </main>
+      <p className="hint" style={{ marginTop: 12 }}><Link href="/dashboard">Save &amp; leave</Link></p>
+    </RoleCommandShell>
   );
 }

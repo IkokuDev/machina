@@ -8,7 +8,7 @@
  * deployment can switch driver without touching business code.
  */
 
-export type StorageDriver = "local" | "s3";
+export type StorageDriver = "local" | "s3" | "demo";
 
 export interface StorageHealth {
   driver: StorageDriver;

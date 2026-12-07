@@ -69,18 +69,18 @@ export default function FlagsPage() {
   }
 
   if (loading) {
-    return <main className="shell"><p className="muted">Loading…</p></main>;
+    return <div><p className="muted">Loading…</p></div>;
   }
 
   return (
-    <main className="shell">
+    <div>
       <div className="brand">
         <h1>Feature flags</h1>
         <span>staged rollouts · scoped overrides · kill switch</span>
       </div>
       <p className="muted"><Link href="/ops">← Back to operations board</Link></p>
 
-      {error ? <div className="card"><div className="error">{error}</div></div> : null}
+      {error ? <div className="alert alert-danger"><span className="alert-icon" aria-hidden>⚠</span><span>{error}</span></div> : null}
 
       <div className="card">
         <h2>Create a flag</h2>
@@ -255,6 +255,6 @@ export default function FlagsPage() {
           </div>
         );
       })}
-    </main>
+    </div>
   );
 }

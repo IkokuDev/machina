@@ -1,21 +1,26 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import PresentationModeBanner from "@/components/PresentationModeBanner";
 
 export const metadata: Metadata = {
-  title: "Abuja Machinery Platform",
-  description: "Heavy machinery rental & mobilisation — Abuja FCT",
+  title: "Rivet — Heavy machinery mobilisation, connected.",
+  description:
+    "Rivet connects customers, machines, operators, inspection, delivery, and payment in one coordinated mobilisation platform.",
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#0b1220",
+  themeColor: "#f7f4ec",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body>
+        <PresentationModeBanner />
+        {children}
+      </body>
     </html>
   );
 }

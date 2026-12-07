@@ -13,9 +13,9 @@ import { api, ApiError, clearTokens, getAccessToken, type ObservabilityBoard, ty
  */
 
 const SEVERITY_COLOR: Record<SignalSeverity, string> = {
-  critical: "#c0392b",
-  warning: "#b9770e",
-  ok: "#1e8449",
+  critical: "var(--color-danger)",
+  warning: "var(--color-warning)",
+  ok: "var(--color-success)",
 };
 
 const REFRESH_MS = 30_000;
@@ -74,11 +74,11 @@ export default function ObservabilityPage() {
   }
 
   if (loading) {
-    return <main className="shell"><p className="muted">Loading…</p></main>;
+    return <div><p className="muted">Loading…</p></div>;
   }
 
   return (
-    <main className="shell">
+    <div>
       <div className="brand">
         <h1>Observability</h1>
         <span>health · metrics · alerting</span>
@@ -90,7 +90,7 @@ export default function ObservabilityPage() {
         {board ? <span> · refreshed {fmt(board.generatedAt)}</span> : null}
       </p>
 
-      {error ? <div className="card"><div className="error">{error}</div></div> : null}
+      {error ? <div className="alert alert-danger"><span className="alert-icon" aria-hidden>⚠</span><span>{error}</span></div> : null}
 
       {board ? (
         <>
@@ -142,6 +142,6 @@ export default function ObservabilityPage() {
           </div>
         </>
       ) : null}
-    </main>
+    </div>
   );
 }

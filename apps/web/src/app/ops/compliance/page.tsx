@@ -59,18 +59,18 @@ export default function CompliancePage() {
   }
 
   if (loading) {
-    return <main className="shell"><p className="muted">Loading…</p></main>;
+    return <div><p className="muted">Loading…</p></div>;
   }
 
   return (
-    <main className="shell">
+    <div>
       <div className="brand">
         <h1>Compliance</h1>
         <span>supplier verification · document review</span>
       </div>
       <p className="muted"><Link href="/ops">← Command centre</Link></p>
 
-      {error ? <div className="card"><div className="error">{error}</div></div> : null}
+      {error ? <div className="alert alert-danger"><span className="alert-icon" aria-hidden>⚠</span><span>{error}</span></div> : null}
 
       {data ? (
         <>
@@ -140,6 +140,6 @@ export default function CompliancePage() {
           </div>
         </>
       ) : null}
-    </main>
+    </div>
   );
 }

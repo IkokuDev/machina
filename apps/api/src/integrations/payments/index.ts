@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { newId } from "@abuja/shared";
-import { env } from "../../env.js";
+import { env, isPresentation } from "../../env.js";
 
 export interface InitializePaymentInput {
   email: string;
@@ -185,6 +185,13 @@ let provider: PaymentProvider | null = null;
 
 export function getPaymentProvider(): PaymentProvider {
   if (provider) return provider;
+
+  // Presentation Mode never touches a live gateway or a real charge, even if
+  // live credentials happen to be present in the environment.
+  if (isPresentation) {
+    provider = new MockPaymentProvider();
+    return provider;
+  }
 
   if (env.PAYMENTS_PROVIDER === "paystack") {
     if (!env.PAYSTACK_SECRET_KEY) {

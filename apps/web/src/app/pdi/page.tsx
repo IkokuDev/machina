@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { api, ApiError, clearTokens, getAccessToken, type PdiOrderView } from "@/lib/api";
+import { api, ApiError, clearTokens, getAccessToken, type CurrentUser, type PdiOrderView } from "@/lib/api";
 import PlatformDisclaimer from "@/components/PlatformDisclaimer";
+import { RoleCommandShell } from "@/components/RoleCommandShell";
+import { StatusBadge } from "@/components/StatusBadge";
 
 /**
  * Technician pre-delivery inspection workspace (pilot hardening, Part 2).
@@ -15,14 +17,6 @@ import PlatformDisclaimer from "@/components/PlatformDisclaimer";
  * what it is given and nothing more.
  */
 
-const STATUS_LABELS: Record<string, string> = {
-  SCHEDULED: "Scheduled",
-  IN_PROGRESS: "In progress",
-  PASSED: "Passed",
-  FAILED: "Failed",
-  WAIVED: "Waived",
-};
-
 function formatWhen(value: string | null): string {
   if (!value) return "Not yet scheduled";
   const d = new Date(value);
@@ -32,6 +26,7 @@ function formatWhen(value: string | null): string {
 export default function PdiListPage() {
   const router = useRouter();
   const [items, setItems] = useState<PdiOrderView[] | null>(null);
+  const [me, setMe] = useState<CurrentUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [forbidden, setForbidden] = useState(false);
@@ -41,8 +36,9 @@ export default function PdiListPage() {
     setError(null);
     setForbidden(false);
     try {
-      const res = await api.assignedPdi();
+      const [res, meRes] = await Promise.all([api.assignedPdi(), api.me()]);
       setItems(res.items);
+      setMe(meRes);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         clearTokens();
@@ -68,24 +64,18 @@ export default function PdiListPage() {
   }, [router, load]);
 
   return (
-    <main className="shell">
-      <div className="brand">
-        <h1>Inspections</h1>
-        <span>your assigned pre-delivery inspections</span>
-      </div>
-
+    <RoleCommandShell user={me} title="Inspections">
       <PlatformDisclaimer variant="pdi" />
 
-      <p className="muted">
-        <Link href="/dashboard">← Dashboard</Link>
-      </p>
-
-      {loading ? <p className="muted">Loading…</p> : null}
+      {loading ? (
+        <div className="card"><span className="skeleton line long" /><span className="skeleton line long" /><span className="skeleton line short" /></div>
+      ) : null}
 
       {forbidden ? (
-        <div className="card">
-          <h2>Not available</h2>
-          <p className="muted">
+        <div className="state-box">
+          <span className="state-icon" aria-hidden>⊘</span>
+          <h2 className="state-title">Not available</h2>
+          <p className="state-desc">
             Your account does not have access to inspections. Ask an administrator for the PDI technician role.
           </p>
         </div>
@@ -93,17 +83,18 @@ export default function PdiListPage() {
 
       {error ? (
         <div className="card">
-          <div className="error">{error}</div>
-          <button className="ghost" onClick={() => void load()}>
+          <div className="alert alert-danger"><span className="alert-icon" aria-hidden>⚠</span><span>{error}</span></div>
+          <button className="ghost" style={{ width: "auto" }} onClick={() => void load()}>
             Retry
           </button>
         </div>
       ) : null}
 
       {!loading && !forbidden && !error && items && items.length === 0 ? (
-        <div className="card">
-          <h2>No inspections assigned</h2>
-          <p className="muted">
+        <div className="state-box">
+          <span className="state-icon" aria-hidden>📋</span>
+          <h2 className="state-title">No inspections assigned</h2>
+          <p className="state-desc">
             When operations assigns you an inspection it will appear here, and you&apos;ll receive a link you can open
             on this page.
           </p>
@@ -126,7 +117,7 @@ export default function PdiListPage() {
                   <span className="muted">{order.booking?.machine?.title ?? "Machine"}</span>
                 </span>
                 <span style={{ textAlign: "right" }}>
-                  <span className="status">{STATUS_LABELS[order.status] ?? order.status}</span>
+                  <StatusBadge status={order.status} category="pdi" />
                   <br />
                   <span className="muted">{formatWhen(order.scheduledAt)}</span>
                 </span>
@@ -135,6 +126,6 @@ export default function PdiListPage() {
           ))}
         </div>
       ) : null}
-    </main>
+    </RoleCommandShell>
   );
 }

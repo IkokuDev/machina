@@ -25,7 +25,7 @@ export default function PlatformDisclaimer({
       case "platform":
         return (
           <>
-            <strong>Abuja Machinery is a marketplace and orchestration platform.</strong> We do not own, operate or maintain the machines, operators or trucks listed here.
+            <strong>Rivet is a marketplace and orchestration platform.</strong> We do not own, operate or maintain the machines, operators or trucks listed here.
             Suppliers, operators and lowbed providers are independent third parties. The platform coordinates availability, verification, inspection, mobilisation and escrowed payment — it does not
             guarantee equipment performance, operator competence beyond document checks, or site outcomes. All contractual relationships are between the customer and the supplier.
           </>

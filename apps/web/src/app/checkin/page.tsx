@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { api, ApiError, clearTokens, getAccessToken, type CheckInItemInput } from "@/lib/api";
+import { StatusBadge } from "@/components/StatusBadge";
+import { RoleCommandShell } from "@/components/RoleCommandShell";
 import {
   clearDraft,
   enqueueCheckIn,
@@ -209,7 +211,7 @@ export default function CheckInPage() {
   }
 
   return (
-    <main className="shell">
+    <RoleCommandShell>
       <div className="brand">
         <h1>Daily check-in</h1>
         <span>works offline · syncs on reconnect</span>
@@ -368,14 +370,14 @@ export default function CheckInPage() {
       {recent.length > 0 ? (
         <div className="card">
           <h2>Logged check-ins</h2>
-          {recent.map((c) => (
-            <div className="row" key={c.occurredOn}>
+          {recent.map((c, i) => (
+            <div className="row" key={`${c.occurredOn}-${i}`}>
               <span className="k">{String(c.occurredOn).slice(0, 10)}</span>
-              <span>{c.status}</span>
+              <StatusBadge status={c.status} category="checkin" />
             </div>
           ))}
         </div>
       ) : null}
-    </main>
+    </RoleCommandShell>
   );
 }

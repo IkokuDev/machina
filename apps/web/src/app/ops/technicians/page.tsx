@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { api, ApiError, clearTokens, getAccessToken, type TechnicianProfileView } from "@/lib/api";
+import { StatusBadge } from "@/components/StatusBadge";
 
 /**
  * Operations technician review (pilot hardening, Part 3 §8).
@@ -90,11 +91,11 @@ export default function OpsTechniciansPage() {
   }
 
   if (loading) {
-    return <main className="shell"><p className="muted">Loading…</p></main>;
+    return <div><p className="muted">Loading…</p></div>;
   }
 
   return (
-    <main className="shell">
+    <div>
       <div className="brand">
         <h1>PDI technicians</h1>
         <span>verification &amp; publication</span>
@@ -105,7 +106,7 @@ export default function OpsTechniciansPage() {
         <Link href="/ops/compliance">Compliance</Link>
       </p>
 
-      {error ? <div className="card"><div className="error">{error}</div></div> : null}
+      {error ? <div className="alert alert-danger"><span className="alert-icon" aria-hidden>⚠</span><span>{error}</span></div> : null}
 
       <div className="card">
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -136,7 +137,7 @@ export default function OpsTechniciansPage() {
                   {t.createdAt ? ` · applied ${t.createdAt.slice(0, 10)}` : ""}
                 </div>
               </div>
-              <span className={`status ${t.status}`}>{t.status.replace(/_/g, " ")}</span>
+              <StatusBadge status={t.status} category="verification" />
             </div>
 
             <div className="row">
@@ -161,7 +162,7 @@ export default function OpsTechniciansPage() {
                       {c.credentialType}
                       {c.number ? ` · ${c.number}` : ""}
                       {c.expiresAt ? ` · expires ${c.expiresAt.slice(0, 10)}` : ""} ·{" "}
-                      <span className={`status ${c.status}`}>{c.status}</span>
+                      <StatusBadge status={c.status} category="document" />
                     </div>
                   ))
                 )}
@@ -204,6 +205,6 @@ export default function OpsTechniciansPage() {
           </div>
         ))}
       </div>
-    </main>
+    </div>
   );
 }

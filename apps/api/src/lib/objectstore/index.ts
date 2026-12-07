@@ -3,9 +3,10 @@ import { badRequest } from "@abuja/shared";
 import type { StorageDriver, SignedUrlOptions, StorageHealth, StorageProvider } from "./types.js";
 import { LocalStorageProvider, newStorageKey } from "./local.js";
 import { S3StorageProvider } from "./s3.js";
+import { PresentationStorageProvider } from "./presentation.js";
 import { validateUpload } from "./validate.js";
 import { getScanner, type ScanStatus } from "./scan.js";
-import { env } from "../../env.js";
+import { env, isPresentation } from "../../env.js";
 
 /**
  * Object-storage facade (Workstream C). Business code calls these functions and
@@ -20,8 +21,13 @@ export { allowedMimeTypes, sniffMime } from "./validate.js";
 export type { ScanStatus } from "./scan.js";
 
 const providers = new Map<StorageDriver, StorageProvider>();
+/** Single synthetic provider used whenever Presentation Mode is on. */
+const presentationProvider = new PresentationStorageProvider();
 
 export function getProvider(driver: StorageDriver = env.OBJECT_STORAGE_DRIVER): StorageProvider {
+  // Presentation Mode always resolves to the synthetic adapter, regardless of
+  // the configured driver, so no upload is ever written to disk or a bucket.
+  if (isPresentation) return presentationProvider;
   let provider = providers.get(driver);
   if (!provider) {
     provider = driver === "s3" ? new S3StorageProvider() : new LocalStorageProvider();
@@ -51,6 +57,22 @@ export async function persistUpload(input: {
   declaredMime: string;
   kind: string;
 }): Promise<PersistedUpload> {
+  // Presentation Mode: never decode, hash or store the submitted bytes. The
+  // upload-shaped flow still succeeds with a synthetic, metadata-only record so
+  // the demo can progress, but no real identity document is retained and no
+  // write reaches disk or a bucket.
+  if (isPresentation) {
+    return {
+      storageKey: newStorageKey(input.fileName),
+      sizeBytes: 0n,
+      checksum: "demo",
+      provider: "demo",
+      mimeType: input.declaredMime,
+      scanStatus: "SKIPPED",
+      scanDetail: "Presentation Mode — upload not stored",
+    };
+  }
+
   const { buffer, mimeType } = validateUpload(input);
   const scan = await getScanner().scan(buffer, { fileName: input.fileName, mimeType });
 

@@ -9,11 +9,29 @@ import {
   assetUrl,
   clearTokens,
   getAccessToken,
+  type CurrentUser,
   type DirectoryLowbed,
   type KycResult,
   type OnboardingOverview,
 } from "@/lib/api";
 import PlatformDisclaimer from "@/components/PlatformDisclaimer";
+import PresentationNotice from "@/components/PresentationNotice";
+import { RoleCommandShell } from "@/components/RoleCommandShell";
+import { StatusBadge } from "@/components/StatusBadge";
+import { isPresentationMode } from "@/lib/mode";
+
+/**
+ * Presentation Mode replaces every real file input with this notice, so no
+ * identity document, listing photo or evidence file is ever read or uploaded.
+ * The surrounding "record" forms still work (metadata only, assetId null).
+ */
+const DEMO_UPLOAD_NOTICE = (
+  <PresentationNotice title="Demo — uploads disabled">
+    Live document, photo and evidence uploads are disabled in Presentation Mode; no file is sent to
+    object storage. You can still record the details. Live KYC/document storage is enabled once AWS
+    and provider configuration is complete.
+  </PresentationNotice>
+);
 
 type City = { id: string; code: string; name: string };
 type Category = { code: string; name: string; classes: { code: string; name: string }[] };
@@ -63,6 +81,7 @@ export default function PartnersPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [tab, setTab] = useState<"owner" | "operator" | "lowbed">("owner");
+  const [me, setMe] = useState<CurrentUser | null>(null);
   const [overview, setOverview] = useState<OnboardingOverview | null>(null);
   const [cities, setCities] = useState<City[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -124,7 +143,7 @@ export default function PartnersPage() {
     }
     void (async () => {
       try {
-        const [me, citiesRes, categoriesRes, areasRes, lowbedsRes, supReqs, opReqs, lbReqs] = await Promise.all([
+        const [me, citiesRes, categoriesRes, areasRes, lowbedsRes, supReqs, opReqs, lbReqs, meRes] = await Promise.all([
           api.onboardingMe(),
           api.cities(),
           api.categories(),
@@ -133,8 +152,10 @@ export default function PartnersPage() {
           api.onboardingRequirements("SUPPLIER"),
           api.onboardingRequirements("OPERATOR"),
           api.onboardingRequirements("LOWBED"),
+          api.me(),
         ]);
         setOverview(me);
+        setMe(meRes);
         setCities(citiesRes.items);
         setCategories(categoriesRes.items);
         setServiceAreas(areasRes.items);
@@ -494,24 +515,20 @@ export default function PartnersPage() {
 
   if (loading) {
     return (
-      <main className="shell wide">
+      <RoleCommandShell user={null}>
         <p className="muted">Loading…</p>
-      </main>
+      </RoleCommandShell>
     );
   }
 
   return (
-    <main className="shell wide">
-      <div className="brand">
-        <h1>Partner workspace</h1>
-        <span>build your supply profile</span>
-      </div>
+    <RoleCommandShell user={me} title="Partner workspace">
       <p className="muted" style={{ marginTop: 0 }}>
-        <Link href="/dashboard">← Back to dashboard</Link> · <Link href="/directory">Browse the directory</Link>
+        <Link href="/directory">Browse the directory</Link>
       </p>
 
-      {error ? <div className="card"><div className="error">{error}</div></div> : null}
-      {notice ? <div className="card"><div className="devcode">{notice}</div></div> : null}
+      {error ? <div className="alert alert-danger"><span className="alert-icon" aria-hidden>⚠</span><span>{error}</span></div> : null}
+      {notice ? <div className="alert alert-success"><span className="alert-icon" aria-hidden>✓</span><span>{notice}</span></div> : null}
 
       {!supplier ? (
         <div className="card">
@@ -565,7 +582,7 @@ export default function PartnersPage() {
               <strong>{supplier.displayName}</strong>
               <div className="muted">{supplier.type.replace(/_/g, " ")}</div>
             </div>
-            <span className={`status ${supplier.status}`}>{supplier.status.replace(/_/g, " ")}</span>
+            <StatusBadge status={supplier.status} category="verification" />
           </div>
         </div>
       )}
@@ -600,7 +617,7 @@ export default function PartnersPage() {
                           {supplierReqs.find((r) => r.code === d.docCode)?.name ?? d.docCode}
                           <span className="muted"> · {d.assetId ? "file attached" : "no file"}</span>
                         </span>
-                        <span className={`status ${d.status}`}>{d.status}</span>
+                        <StatusBadge status={d.status} category="document" />
                       </div>
                     ))}
                   </div>
@@ -642,16 +659,20 @@ export default function PartnersPage() {
                       </div>
                       <div>
                         <label htmlFor="doc-file">Document file (photo or PDF)</label>
-                        <input
-                          id="doc-file"
-                          type="file"
-                          accept="image/*,application/pdf"
-                          disabled={busy}
-                          onChange={(e) => {
-                            setDocFile(e.target.files?.[0] ?? null);
-                            e.target.value = "";
-                          }}
-                        />
+                        {isPresentationMode ? (
+                          DEMO_UPLOAD_NOTICE
+                        ) : (
+                          <input
+                            id="doc-file"
+                            type="file"
+                            accept="image/*,application/pdf"
+                            disabled={busy}
+                            onChange={(e) => {
+                              setDocFile(e.target.files?.[0] ?? null);
+                              e.target.value = "";
+                            }}
+                          />
+                        )}
                       </div>
                     </div>
                     <p className="hint">
@@ -794,7 +815,7 @@ export default function PartnersPage() {
                             {m.minRentalDays}d
                           </div>
                         </div>
-                        <span className={`status ${m.status}`}>{m.status.replace(/_/g, " ")}</span>
+                        <StatusBadge status={m.status} category="machine" />
                       </div>
 
                       <div className="photo-grid">
@@ -812,17 +833,21 @@ export default function PartnersPage() {
                       {m.status === "DRAFT" ? (
                         <>
                           <label htmlFor={`photo-${m.id}`}>Add photo</label>
-                          <input
-                            id={`photo-${m.id}`}
-                            type="file"
-                            accept="image/*"
-                            onChange={(e) => {
-                              const file = e.target.files?.[0];
-                              if (file) void uploadPhoto(m.id, file);
-                              e.target.value = "";
-                            }}
-                            disabled={busy}
-                          />
+                          {isPresentationMode ? (
+                            DEMO_UPLOAD_NOTICE
+                          ) : (
+                            <input
+                              id={`photo-${m.id}`}
+                              type="file"
+                              accept="image/*"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) void uploadPhoto(m.id, file);
+                                e.target.value = "";
+                              }}
+                              disabled={busy}
+                            />
+                          )}
                           <label htmlFor={`lowbed-${m.id}`}>Transport truck</label>
                           <select
                             id={`lowbed-${m.id}`}
@@ -938,7 +963,7 @@ export default function PartnersPage() {
                           {operator.phoneE164} · {naira(operator.rates[0]?.dailyRateMinor)}/day
                         </div>
                       </div>
-                      <span className={`status ${operator.status}`}>{operator.status.replace(/_/g, " ")}</span>
+                      <StatusBadge status={operator.status} category="verification" />
                     </div>
                     {operator.competencies.length > 0 ? (
                       <div style={{ marginTop: 10 }}>
@@ -962,7 +987,7 @@ export default function PartnersPage() {
                             <span className="k">
                               {operatorReqs.find((r) => r.code === c.credentialType)?.name ?? c.credentialType}
                             </span>
-                            <span className={`status ${c.status}`}>{c.status}</span>
+                            <StatusBadge status={c.status} category="document" />
                           </div>
                         ))}
                       </div>
@@ -1015,7 +1040,7 @@ export default function PartnersPage() {
                       <div>
                         <label>Profile status</label>
                         <div>
-                          <span className={`status ${operator.status}`}>{operator.status.replace(/_/g, " ")}</span>{" "}
+                          <StatusBadge status={operator.status} category="verification" />{" "}
                           {operator.isPublic ? (
                             <span className="badge-verified">✓ Published</span>
                           ) : (
@@ -1048,17 +1073,21 @@ export default function PartnersPage() {
                       </div>
                       <div style={{ flex: 1 }}>
                         <label htmlFor="op-photo">Profile photo</label>
-                        <input
-                          id="op-photo"
-                          type="file"
-                          accept="image/*"
-                          disabled={busy}
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (file) void uploadOperatorPhoto(file);
-                            e.target.value = "";
-                          }}
-                        />
+                        {isPresentationMode ? (
+                          DEMO_UPLOAD_NOTICE
+                        ) : (
+                          <input
+                            id="op-photo"
+                            type="file"
+                            accept="image/*"
+                            disabled={busy}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) void uploadOperatorPhoto(file);
+                              e.target.value = "";
+                            }}
+                          />
+                        )}
                       </div>
                     </div>
 
@@ -1231,7 +1260,7 @@ export default function PartnersPage() {
                               {lowbedReqs.find((r) => r.code === d.docCode)?.name ?? d.docCode}
                               <span className="muted"> · {d.assetId ? "file attached" : "no file"}</span>
                             </span>
-                            <span className={`status ${d.status}`}>{d.status}</span>
+                            <StatusBadge status={d.status} category="document" />
                           </div>
                         ))}
                       </div>
@@ -1273,16 +1302,20 @@ export default function PartnersPage() {
                           </div>
                           <div>
                             <label htmlFor="lb-doc-file">Document file (photo or PDF)</label>
-                            <input
-                              id="lb-doc-file"
-                              type="file"
-                              accept="image/*,application/pdf"
-                              disabled={busy}
-                              onChange={(e) => {
-                                setDocFile(e.target.files?.[0] ?? null);
-                                e.target.value = "";
-                              }}
-                            />
+                            {isPresentationMode ? (
+                              DEMO_UPLOAD_NOTICE
+                            ) : (
+                              <input
+                                id="lb-doc-file"
+                                type="file"
+                                accept="image/*,application/pdf"
+                                disabled={busy}
+                                onChange={(e) => {
+                                  setDocFile(e.target.files?.[0] ?? null);
+                                  e.target.value = "";
+                                }}
+                              />
+                            )}
                           </div>
                         </div>
                         <p className="hint">
@@ -1365,7 +1398,7 @@ export default function PartnersPage() {
                       <span className="k">
                         {l.plateNumber} · {l.payloadTons}t · base {naira(l.rates[0]?.baseMinor)}
                       </span>
-                      <span className={`status ${l.status}`}>{l.status.replace(/_/g, " ")}</span>
+                      <StatusBadge status={l.status} category="machine" />
                     </div>
                   ))
                 )}
@@ -1374,6 +1407,6 @@ export default function PartnersPage() {
           ) : null}
         </>
       ) : null}
-    </main>
+    </RoleCommandShell>
   );
 }

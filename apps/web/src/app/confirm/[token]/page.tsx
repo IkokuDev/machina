@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
+import { StatusBadge } from "@/components/StatusBadge";
 
 type Preview = Awaited<ReturnType<typeof api.confirmPreview>>;
 
@@ -47,7 +48,7 @@ export default function ConfirmPage() {
   return (
     <main className="shell">
       <div className="brand">
-        <h1>Abuja Machinery</h1>
+        <h1>Rivet</h1>
         <span>job confirmation</span>
       </div>
 
@@ -63,7 +64,7 @@ export default function ConfirmPage() {
             <span className="k">Window</span>
             <span>{new Date(preview.startAt).toLocaleDateString()} → {new Date(preview.endAt).toLocaleDateString()}</span>
           </div>
-          <div className="row"><span className="k">Status</span><span>{preview.status}</span></div>
+          <div className="row"><span className="k">Status</span><StatusBadge status={preview.status} category="booking" /></div>
 
           {state === "ready" && preview.canRespond ? (
             <>

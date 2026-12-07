@@ -81,8 +81,8 @@ export default function HomePage() {
     <main className="site">
       <nav className="nav">
         <div className="brand">
-          <h1>Abuja Machinery</h1>
-          <span>rental &amp; mobilisation</span>
+          <h1>Rivet</h1>
+          <span>mobilisation, connected</span>
         </div>
         <div className="nav-links">
           <a href="#how">How it works</a>
@@ -106,9 +106,10 @@ export default function HomePage() {
           <span className="eyebrow">Abuja FCT &amp; corridors</span>
           <h1>Heavy machinery, on site and on time.</h1>
           <p className="lede">
-            We don&apos;t just list excavators and loaders. We orchestrate the whole job — machine
-            availability, certified operators, lowbed mobilisation, pre-delivery inspection and
-            confirmation — with one transparent price and escrowed payment.
+            <strong>Every part of the job, connected.</strong> We don&apos;t just list excavators and
+            loaders. We orchestrate the whole job — machine availability, certified operators, lowbed
+            mobilisation, pre-delivery inspection and confirmation — with one transparent price and
+            escrowed payment.
           </p>
           <div className="cta-row">
             <Link href="/book" className="btn">
@@ -316,7 +317,7 @@ export default function HomePage() {
       </section>
 
       <footer className="site-footer">
-        <span>© {new Date().getFullYear()} Abuja Machinery — heavy equipment rental &amp; mobilisation.</span>
+        <span>© {new Date().getFullYear()} Rivet — heavy machinery mobilisation, connected.</span>
         <span className="inline">
           <Link href="/book">Build a package</Link>
           <Link href="/signup">Create an account</Link>

@@ -13,6 +13,7 @@ import {
   type BookingSummary,
   type BookingView,
 } from "@/lib/api";
+import { StatusBadge } from "@/components/StatusBadge";
 
 /**
  * Admin command centre — home (Workstream D).
@@ -37,9 +38,9 @@ function age(minutes: number): string {
 }
 
 const SEVERITY_COLOR: Record<string, string> = {
-  critical: "#c0392b",
-  warning: "#b9770e",
-  info: "#2471a3",
+  critical: "var(--color-danger)",
+  warning: "var(--color-warning)",
+  info: "var(--color-info)",
 };
 
 type Ops = Awaited<ReturnType<typeof api.bookingOperations>>;
@@ -126,11 +127,11 @@ export default function OpsPage() {
   const nextPending = ops?.milestones.find((m) => m.status === "PENDING") ?? null;
 
   if (loading) {
-    return <main className="shell"><p className="muted">Loading…</p></main>;
+    return <div><p className="muted">Loading…</p></div>;
   }
 
   return (
-    <main className="shell">
+    <div>
       <div className="brand">
         <h1>Command centre</h1>
         <span>exceptions · fulfilment · finance · compliance</span>
@@ -155,7 +156,7 @@ export default function OpsPage() {
         <Link href="/ops/pilot">Pilot</Link>
       </p>
 
-      {error ? <div className="card"><div className="error">{error}</div></div> : null}
+      {error ? <div className="alert alert-danger"><span className="alert-icon" aria-hidden>⚠</span><span>{error}</span></div> : null}
 
       <div className="card">
         <h2>Needs attention{overview ? ` (${overview.total})` : ""}</h2>
@@ -211,14 +212,14 @@ export default function OpsPage() {
             >
               {b.reference}
             </button>
-            <span className="k">{b.status} · {naira(b.customerTotalMinor)}</span>
+            <span className="k"><StatusBadge status={b.status} category="booking" /> · {naira(b.customerTotalMinor)}</span>
           </div>
         ))}
       </div>
 
       {selected && ops ? (
         <div className="card">
-          <h2>{selected.reference} · {selected.status}</h2>
+          <h2>{selected.reference} · <StatusBadge status={selected.status} category="booking" /></h2>
           <div className="row"><span className="k">Machine</span><span>{selected.machine.title}</span></div>
           <div className="row"><span className="k">Supplier</span><span>{selected.machine.supplier}</span></div>
           <div className="row"><span className="k">Total</span><span>{naira(selected.totals.customerTotalMinor)}</span></div>
@@ -228,7 +229,7 @@ export default function OpsPage() {
             <div className="row" key={p.id}>
               <span className="k">{p.partyType} · {p.displayName}</span>
               <span>
-                {p.status}
+                <StatusBadge status={p.status} category="participant" />
                 {p.status !== "CONFIRMED" && p.status !== "DECLINED" ? (
                   <button
                     className="ghost"
@@ -247,7 +248,7 @@ export default function OpsPage() {
           {ops.milestones.map((m) => (
             <div className="row" key={m.id}>
               <span className="k">{m.step}</span>
-              <span>{m.status}</span>
+              <span><StatusBadge status={m.status} category="milestone" /></span>
             </div>
           ))}
           <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
@@ -272,7 +273,7 @@ export default function OpsPage() {
             <div className="row" key={p.id}>
               <span className="k">{p.payeeType} · {naira(p.amountMinor)}</span>
               <span>
-                {p.status}
+                <StatusBadge status={p.status} category="payout" />
                 {p.status !== "PAID" ? (
                   <button
                     className="ghost"
@@ -288,6 +289,6 @@ export default function OpsPage() {
           ))}
         </div>
       ) : null}
-    </main>
+    </div>
   );
 }

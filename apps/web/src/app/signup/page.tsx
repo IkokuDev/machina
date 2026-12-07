@@ -178,8 +178,8 @@ export default function SignupPage() {
     return (
       <main className="shell">
         <div className="brand">
-          <h1>Abuja Machinery</h1>
-          <span>rental &amp; mobilisation</span>
+          <h1>Rivet</h1>
+          <span>mobilisation, connected</span>
         </div>
 
         <PlatformDisclaimer variant="platform" />
@@ -222,8 +222,8 @@ export default function SignupPage() {
   return (
     <main className="shell">
       <div className="brand">
-        <h1>Abuja Machinery</h1>
-        <span>rental &amp; mobilisation</span>
+        <h1>Rivet</h1>
+        <span>mobilisation, connected</span>
       </div>
 
       {stage === "role" ? (

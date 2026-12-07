@@ -2,7 +2,9 @@
 
 The platform separates the **deployment profile** (`APP_ENV` = `local | staging |
 production`) from the Node runtime mode (`NODE_ENV`), so a staging deployment can
-run optimised code while remaining visibly "not live".
+run optimised code while remaining visibly "not live". A third, orthogonal flag
+(`APP_MODE` = `standard | presentation`) selects a temporary, explicitly-labelled
+demo behaviour and can **never** be combined with production.
 
 Configuration is centralised and validated at startup in
 [env.ts](file:///home/Sarugami/Documents/ProjectX/apps/api/src/env.ts). Invalid or
@@ -14,6 +16,7 @@ missing configuration makes the process **exit(1)** before serving traffic.
 | --- | --- | --- | --- |
 | `APP_ENV` | `local` | `staging` | `production` |
 | `NODE_ENV` | `development` | `production` | `production` |
+| `APP_MODE` | `standard` (or `presentation`) | `standard` | `standard` only |
 | `APP_VERSION` | `0.1.0` | release tag | release tag |
 | `APP_COMMIT` | `unknown` | CI commit SHA | CI commit SHA |
 | `APP_BUILD_TIME` | unset | CI timestamp | CI timestamp |
@@ -44,6 +47,7 @@ missing configuration makes the process **exit(1)** before serving traffic.
 
 Production refuses to boot when any of these are true:
 
+- `APP_MODE=presentation` (demo mode must never run in production).
 - `JWT_SECRET` matches the placeholder (`/change[-_]?me|please[-_]?use/i`).
 - `OTP_DEV_ECHO=true`.
 - `CORS_ORIGINS` contains `localhost` / `127.0.0.1`.
@@ -89,6 +93,25 @@ The templates are **tracked** (`!.env.*.example` in `.gitignore`); the real `.en
 files are not. `apps/api` loads `.env` via `dotenv-cli` in `dev`/db scripts only;
 deployed processes read the process environment directly.
 
+## Presentation / demo mode (`APP_MODE`)
+
+`APP_MODE` is a third flag, orthogonal to `APP_ENV` and `NODE_ENV`:
+
+- `standard` (default) — the real path. A missing variable resolves to `standard`,
+  so demo behaviour is **never** enabled implicitly.
+- `presentation` — a temporary, clearly-labelled demo mode. When on, the API uses
+  synthetic, credential-free adapters for object storage, payments and
+  notifications, and the web UI shows a persistent banner, synthetic personas and
+  demo-only payment/upload states.
+
+The API **refuses to boot** when `APP_MODE=presentation` is combined with a
+production environment (`APP_ENV=production` or `NODE_ENV=production`), and it
+surfaces a warning whenever it overrides a live provider selection. The web client
+reads the matching `NEXT_PUBLIC_APP_MODE` build variable to render demo-only UI.
+
+See [presentation-mode.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/presentation-mode.md)
+for the runbook, the safe example configuration, and how to disable it.
+
 ## Build identity
 
 `APP_VERSION`, `APP_COMMIT` and `APP_BUILD_TIME` are stamped by the deploy
@@ -106,4 +129,6 @@ that a mock checkout, the console notification driver, local object storage, dev
 OTP echo, a placeholder JWT secret, localhost CORS, a non-HTTPS public URL, and a
 missing live-provider credential each make the process **refuse to start**, while
 a fully-safe production profile exits 0 and an unpinned `TRUST_PROXY` is only a
-warning.
+warning. It also proves that `APP_MODE=presentation` is refused in production,
+boots cleanly in a non-production environment, never treats a missing live
+credential as fatal (the providers are ignored), and is never enabled implicitly.

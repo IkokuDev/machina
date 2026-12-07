@@ -11,6 +11,18 @@ import { z } from "zod";
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   APP_ENV: z.enum(["local", "staging", "production"]).default("local"),
+  /**
+   * Explicit application behaviour switch, deliberately separate from both
+   * `APP_ENV` (deployment profile) and `NODE_ENV` (runtime mode).
+   *   - `standard`     — the real path (development / staging / production).
+   *   - `presentation` — a temporary, clearly-labelled demo mode that disables
+   *                      external object storage, real KYC uploads, live
+   *                      payments and outbound messaging, and serves synthetic
+   *                      demo data. It is never enabled implicitly (a missing
+   *                      variable resolves to `standard`), and the fail-closed
+   *                      guard below refuses to boot it in production.
+   */
+  APP_MODE: z.enum(["standard", "presentation"]).default("standard"),
   SERVICE_NAME: z.string().default("abuja-machinery-api"),
   // Build identity, surfaced on /health and the observability board so a running
   // deploy can be matched to the commit that was released (Workstream A / §2).
@@ -168,6 +180,13 @@ export const isStaging = env.APP_ENV === "staging";
 export const isTest = env.NODE_ENV === "test";
 /** True whenever we are running somewhere other than a developer machine. */
 export const isDeployed = isProduction || isStaging;
+/**
+ * Presentation / demo mode (see `APP_MODE`). Selected only by an explicit
+ * flag; a missing variable resolves to `standard`. The guard below refuses to
+ * boot it in production, and the storage/payment/notification adapters switch
+ * to synthetic, credential-free implementations when it is on.
+ */
+export const isPresentation = env.APP_MODE === "presentation";
 
 export const corsOrigins = env.CORS_ORIGINS.split(",")
   .map((o) => o.trim())
@@ -190,6 +209,16 @@ export const trustProxy: boolean | string =
 const fatal: string[] = [];
 const warnings: string[] = [];
 
+// Presentation Mode is a demo-only capability. Refuse to start if it is ever
+// combined with a production environment, so a demo build can never be mistaken
+// for — or silently weaken — the live path. This is the single most important
+// safety property of the mode (see docs/operations/environment-matrix.md).
+if (isPresentation && isProduction) {
+  fatal.push(
+    "APP_MODE=presentation must never run in production; unset it or set APP_MODE=standard",
+  );
+}
+
 if (isProduction) {
   if (/change[-_]?me|please[-_]?use/i.test(env.JWT_SECRET)) {
     fatal.push("JWT_SECRET is still the placeholder value");
@@ -208,8 +237,24 @@ if (isProduction) {
   }
 }
 
-// Provider credentials: fatal when deployed, warning locally.
-const providerTarget = isDeployed ? fatal : warnings;
+// Provider credentials: fatal when deployed, warning locally. In Presentation
+// Mode the live providers are ignored entirely (synthetic adapters are used),
+// so a missing credential is neither fatal nor relevant — never a boot blocker.
+const providerTarget = isPresentation ? warnings : isDeployed ? fatal : warnings;
+
+// Surface the fact that Presentation Mode overrides any live provider selection,
+// so an operator who set paystack/twilio/s3 by habit sees why nothing changed.
+if (isPresentation) {
+  if (env.PAYMENTS_PROVIDER !== "mock") {
+    warnings.push("APP_MODE=presentation ignores live payments; the simulated provider is used");
+  }
+  if (env.NOTIFICATIONS_PROVIDER !== "console") {
+    warnings.push("APP_MODE=presentation ignores live messaging; the console capture provider is used");
+  }
+  if (env.OBJECT_STORAGE_DRIVER !== "local") {
+    warnings.push("APP_MODE=presentation ignores external object storage; the synthetic provider is used");
+  }
+}
 if (env.PAYMENTS_PROVIDER === "paystack" && !env.PAYSTACK_SECRET_KEY) {
   providerTarget.push("PAYSTACK_SECRET_KEY is required when PAYMENTS_PROVIDER=paystack");
 }

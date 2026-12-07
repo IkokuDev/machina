@@ -1,8 +1,15 @@
 import { buildApp } from "./app.js";
-import { env } from "./env.js";
+import { env, isPresentation } from "./env.js";
 
 async function main() {
   const app = await buildApp();
+
+  if (isPresentation) {
+    // Safe, non-secret notice. No credentials, tokens, URLs or document data.
+    app.log.warn(
+      "Presentation Mode enabled: external object storage and real KYC uploads are disabled.",
+    );
+  }
 
   const shutdown = async (signal: string) => {
     app.log.info({ signal }, "shutting down");

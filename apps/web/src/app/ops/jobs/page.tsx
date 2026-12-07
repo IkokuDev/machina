@@ -77,18 +77,18 @@ export default function JobsPage() {
   }
 
   if (loading) {
-    return <main className="shell"><p className="muted">Loading…</p></main>;
+    return <div><p className="muted">Loading…</p></div>;
   }
 
   return (
-    <main className="shell">
+    <div>
       <div className="brand">
         <h1>Background jobs</h1>
         <span>queue · retries · dead-letters</span>
       </div>
       <p className="muted"><Link href="/ops">← Back to operations board</Link></p>
 
-      {error ? <div className="card"><div className="error">{error}</div></div> : null}
+      {error ? <div className="alert alert-danger"><span className="alert-icon" aria-hidden>⚠</span><span>{error}</span></div> : null}
 
       <div className="card">
         <h2>Queue health</h2>
@@ -163,6 +163,6 @@ export default function JobsPage() {
           </div>
         ))}
       </div>
-    </main>
+    </div>
   );
 }

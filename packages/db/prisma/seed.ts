@@ -358,7 +358,7 @@ async function seedPolicies(cityId: string, createdById: string) {
 
 async function seedNotificationTemplates() {
   const templates: Array<{ key: string; channel: "SMS" | "WHATSAPP" | "EMAIL"; subject?: string; body: string }> = [
-    { key: "otp.login", channel: "SMS", body: "Your Abuja Machinery verification code is {{code}}. It expires in {{minutes}} minutes." },
+    { key: "otp.login", channel: "SMS", body: "Your Rivet verification code is {{code}}. It expires in {{minutes}} minutes." },
     { key: "supplier.confirm", channel: "WHATSAPP", body: "New booking request {{reference}} for {{machine}}. Reply to confirm or open {{link}}." },
     { key: "booking.confirmed", channel: "WHATSAPP", body: "Booking {{reference}} is confirmed. Dispatch details will follow." },
     { key: "pdi.scheduled", channel: "WHATSAPP", body: "Pre-delivery inspection for {{reference}} is scheduled for {{scheduledAt}}. Details: {{link}}" },
@@ -505,7 +505,7 @@ async function seedOrganisationsAndUsers() {
   return { adminUser, platformOrg, contractorOrg, supplierOrg, supplierProfile };
 }
 
-async function ensureRoleAssignment(userId: string, organisationId: string | null, role: "SUPER_ADMIN" | "FINANCE_ADMIN" | "COMPANY_ADMIN" | "CUSTOMER" | "MACHINE_OWNER") {
+async function ensureRoleAssignment(userId: string, organisationId: string | null, role: "SUPER_ADMIN" | "FINANCE_ADMIN" | "COMPANY_ADMIN" | "CUSTOMER" | "MACHINE_OWNER" | "OPERATOR" | "LOWBED_PROVIDER" | "PDI_TECHNICIAN") {
   const existing = await prisma.roleAssignment.findFirst({
     where: { userId, organisationId, role },
   });
@@ -760,10 +760,102 @@ async function seedPilotConfig(adminUserId: string) {
   });
 }
 
+/**
+ * Synthetic login personas for Presentation / demo mode (opt-in).
+ *
+ * The base seed already provides synthetic customer, supplier and platform-staff
+ * logins. This adds the operator, lowbed-provider and PDI-technician logins so
+ * those role experiences can be demonstrated without creating real accounts, and
+ * links the existing synthetic operator/technician profiles to them.
+ *
+ * It is OFF unless `SEED_DEMO_PERSONAS=true`, so a production database is never
+ * populated with extra demo logins by a routine `pnpm db:seed`.
+ */
+async function seedDemoPersonas(cityId: string) {
+  console.log("[seed] demo personas (Presentation Mode)…");
+  const country = await prisma.country.findFirstOrThrow({ where: { code: "NG" } });
+
+  async function upsertPersona(input: {
+    orgId: string;
+    orgType: "INDIVIDUAL" | "SUPPLIER";
+    orgName: string;
+    phone: string;
+    fullName: string;
+    title: string;
+    role: "OPERATOR" | "LOWBED_PROVIDER" | "PDI_TECHNICIAN";
+  }) {
+    const org = await prisma.organisation.upsert({
+      where: { id: input.orgId },
+      update: { name: input.orgName },
+      create: {
+        id: input.orgId,
+        type: input.orgType,
+        name: input.orgName,
+        countryId: country.id,
+        cityId,
+      },
+    });
+    const user = await prisma.user.upsert({
+      where: { phoneE164: input.phone },
+      update: { fullName: input.fullName, defaultOrgId: org.id },
+      create: {
+        phoneE164: input.phone,
+        fullName: input.fullName,
+        phoneVerifiedAt: new Date(),
+        defaultOrgId: org.id,
+      },
+    });
+    await prisma.orgMembership.upsert({
+      where: { organisationId_userId: { organisationId: org.id, userId: user.id } },
+      update: { status: "ACTIVE" },
+      create: { organisationId: org.id, userId: user.id, title: input.title },
+    });
+    await ensureRoleAssignment(user.id, org.id, input.role);
+    return user;
+  }
+
+  const operator = await upsertPersona({
+    orgId: "org_operator_demo",
+    orgType: "INDIVIDUAL",
+    orgName: "Demo Operator (individual)",
+    phone: "+2348000000010",
+    fullName: "Demo Operator — Musa Ibrahim",
+    title: "Operator",
+    role: "OPERATOR",
+  });
+  await prisma.operatorProfile.updateMany({
+    where: { id: "operator_demo_cat320" },
+    data: { userId: operator.id },
+  });
+
+  const technician = await upsertPersona({
+    orgId: "org_technician_demo",
+    orgType: "INDIVIDUAL",
+    orgName: "Demo PDI Technician (individual)",
+    phone: "+2348000000011",
+    fullName: "Demo PDI Technician — Grace Okoro",
+    title: "PDI Technician",
+    role: "PDI_TECHNICIAN",
+  });
+  await prisma.technicianProfile.updateMany({
+    where: { id: "technician_demo_01" },
+    data: { userId: technician.id },
+  });
+
+  await upsertPersona({
+    orgId: "org_lowbed_demo",
+    orgType: "SUPPLIER",
+    orgName: "Demo Lowbed Provider Ltd",
+    phone: "+2348000000013",
+    fullName: "Demo Lowbed Provider",
+    title: "Lowbed Provider",
+    role: "LOWBED_PROVIDER",
+  });
+}
+
 async function main() {
   console.log("[seed] locations…");
   const city = await seedLocations();
-
   console.log("[seed] catalogue…");
   await seedCatalogue();
 
@@ -781,6 +873,12 @@ async function main() {
 
   console.log("[seed] pilot controls…");
   await seedPilotConfig(adminUser.id);
+
+  // Presentation / demo personas are opt-in only, so a routine production seed
+  // never creates extra demo logins.
+  if (process.env.SEED_DEMO_PERSONAS === "true") {
+    await seedDemoPersonas(city.id);
+  }
 
   await prisma.auditEvent.create({
     data: {

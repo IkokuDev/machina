@@ -3,8 +3,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { api, ApiError, clearTokens, getAccessToken, type KycResult, type TechnicianProfileView } from "@/lib/api";
+import { api, ApiError, clearTokens, getAccessToken, type CurrentUser, type KycResult, type TechnicianProfileView } from "@/lib/api";
 import PlatformDisclaimer from "@/components/PlatformDisclaimer";
+import PresentationNotice from "@/components/PresentationNotice";
+import { RoleCommandShell } from "@/components/RoleCommandShell";
+import { StatusBadge } from "@/components/StatusBadge";
+import { isPresentationMode } from "@/lib/mode";
 
 /**
  * PDI technician onboarding (pilot hardening, Part 2 §3–§6).
@@ -71,6 +75,7 @@ export default function TechnicianPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [technician, setTechnician] = useState<TechnicianProfileView | null>(null);
+  const [me, setMe] = useState<CurrentUser | null>(null);
   const [kyc, setKyc] = useState<KycResult | null>(null);
   const [cities, setCities] = useState<City[]>([]);
   const [serviceAreas, setServiceAreas] = useState<ServiceArea[]>([]);
@@ -92,20 +97,22 @@ export default function TechnicianPage() {
   const [credFile, setCredFile] = useState<File | null>(null);
 
   const load = useCallback(async () => {
-    const [mine, citiesRes, areasRes, reqs] = await Promise.all([
+    const [mine, citiesRes, areasRes, reqs, meRes, onboarding] = await Promise.all([
       api.myTechnicians(),
       api.cities(),
       api.serviceAreas("ABUJA"),
       api.onboardingRequirements("TECHNICIAN"),
+      api.me(),
+      api.onboardingMe(),
     ]);
     setCities(citiesRes.items);
     setServiceAreas(areasRes.items);
     setRequirements(reqs.items);
+    setMe(meRes);
     const first = mine.items[0] ?? null;
     setTechnician(first);
     if (first) {
-      const me = await api.onboardingMe();
-      setKyc(me.kyc.technicians.find((t) => t.technicianProfileId === first.id)?.kyc ?? null);
+      setKyc(onboarding.kyc.technicians.find((t) => t.technicianProfileId === first.id)?.kyc ?? null);
     } else {
       setKyc(null);
     }
@@ -228,42 +235,27 @@ export default function TechnicianPage() {
 
   if (loading) {
     return (
-      <main className="shell">
+      <RoleCommandShell user={null}>
         <p className="muted">Loading…</p>
-      </main>
+      </RoleCommandShell>
     );
   }
 
   const editable = technician != null && (technician.status === "DRAFT" || technician.status === "REJECTED");
 
   return (
-    <main className="shell">
-      <div className="brand">
-        <h1>PDI technician</h1>
-        <span>your pre-delivery inspection profile</span>
-      </div>
-
+    <RoleCommandShell user={me} title="PDI technician">
       <PlatformDisclaimer variant="pdi" />
 
       <p className="muted">
-        <Link href="/dashboard">← Dashboard</Link>
-        {technician ? (
-          <>
-            {" · "}
-            <Link href="/pdi">My inspections</Link>
-          </>
-        ) : null}
+        <Link href="/pdi">My inspections</Link>
       </p>
 
       {error ? (
-        <div className="card">
-          <div className="error">{error}</div>
-        </div>
+        <div className="alert alert-danger"><span className="alert-icon" aria-hidden>⚠</span><span>{error}</span></div>
       ) : null}
       {notice ? (
-        <div className="card">
-          <div className="devcode">{notice}</div>
-        </div>
+        <div className="alert alert-success"><span className="alert-icon" aria-hidden>✓</span><span>{notice}</span></div>
       ) : null}
 
       {!technician ? (
@@ -340,7 +332,7 @@ export default function TechnicianPage() {
                   {technician.phoneE164} · PDI fee {naira(technician.pdiFeeMinor)}
                 </div>
               </div>
-              <span className={`status ${technician.status}`}>{technician.status.replace(/_/g, " ")}</span>
+              <StatusBadge status={technician.status} category="verification" />
             </div>
             {technician.serviceAreas.length > 0 ? (
               <div style={{ marginTop: 10 }}>
@@ -369,7 +361,7 @@ export default function TechnicianPage() {
                       <span className="muted"> · {c.assetId ? "file attached" : "no file"}</span>
                     </span>
                     <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                      <span className={`status ${c.status}`}>{c.status}</span>
+                      <StatusBadge status={c.status} category="document" />
                       {editable && c.status !== "APPROVED" ? (
                         <button
                           className="ghost"
@@ -432,12 +424,20 @@ export default function TechnicianPage() {
                   </div>
                 </div>
                 <label htmlFor="tech-cred-file">Supporting document (photo or PDF)</label>
-                <input
-                  id="tech-cred-file"
-                  type="file"
-                  accept="image/*,application/pdf"
-                  onChange={(e) => setCredFile(e.target.files?.[0] ?? null)}
-                />
+                {isPresentationMode ? (
+                  <PresentationNotice title="Demo — uploads disabled">
+                    Live credential uploads are disabled in Presentation Mode; no file is sent to object
+                    storage. You can still record the credential details. Live storage is enabled once
+                    AWS and provider configuration is complete.
+                  </PresentationNotice>
+                ) : (
+                  <input
+                    id="tech-cred-file"
+                    type="file"
+                    accept="image/*,application/pdf"
+                    onChange={(e) => setCredFile(e.target.files?.[0] ?? null)}
+                  />
+                )}
                 <p className="hint">
                   {credFile
                     ? `Selected: ${credFile.name}`
@@ -505,6 +505,6 @@ export default function TechnicianPage() {
           )}
         </>
       )}
-    </main>
+    </RoleCommandShell>
   );
 }

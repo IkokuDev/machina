@@ -3,8 +3,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import { api, ApiError, clearTokens, getAccessToken, type PdiOrderView } from "@/lib/api";
+import { api, ApiError, clearTokens, getAccessToken, type CurrentUser, type PdiOrderView } from "@/lib/api";
 import PlatformDisclaimer from "@/components/PlatformDisclaimer";
+import PresentationNotice from "@/components/PresentationNotice";
+import { RoleCommandShell } from "@/components/RoleCommandShell";
+import { StatusBadge } from "@/components/StatusBadge";
+import { isPresentationMode } from "@/lib/mode";
 
 /**
  * Technician pre-delivery inspection (pilot hardening, Parts 2 & 3).
@@ -28,15 +32,6 @@ const DEFAULT_CHECKLIST: { code: string; label: string }[] = [
   { code: "machine.attachments", label: "Attachments and quick-couplers secure" },
   { code: "machine.dispatch_ready", label: "Machine starts, runs and is fit for dispatch" },
 ];
-
-const STATUS_LABELS: Record<string, string> = {
-  SCHEDULED: "Scheduled",
-  IN_PROGRESS: "In progress",
-  PASSED: "Passed",
-  FAILED: "Failed",
-  WAIVED: "Waived",
-  NOT_REQUIRED: "Not required",
-};
 
 interface ChecklistRow {
   code: string;
@@ -74,6 +69,7 @@ export default function PdiDetailPage() {
   const router = useRouter();
 
   const [order, setOrder] = useState<PdiOrderView | null>(null);
+  const [me, setMe] = useState<CurrentUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [forbidden, setForbidden] = useState(false);
@@ -92,8 +88,9 @@ export default function PdiDetailPage() {
     setForbidden(false);
     setMissing(false);
     try {
-      const res = await api.getPdi(id);
+      const [res, meRes] = await Promise.all([api.getPdi(id), api.me()]);
       setOrder(res);
+      setMe(meRes);
       setSummary(res.summary ?? "");
       const source = res.checklist.length > 0 ? res.checklist : DEFAULT_CHECKLIST.map((c, i) => ({
         id: `default-${i}`,
@@ -236,40 +233,37 @@ export default function PdiDetailPage() {
   }, [order]);
 
   return (
-    <main className="shell">
-      <div className="brand">
-        <h1>Inspection</h1>
-        <span>pre-delivery checklist</span>
-      </div>
-
+    <RoleCommandShell user={me} title="Inspection">
       <PlatformDisclaimer variant="pdi" />
 
       <p className="muted">
         <Link href="/pdi">← All inspections</Link>
       </p>
 
-      {loading ? <p className="muted">Loading…</p> : null}
+      {loading ? <div className="card"><span className="skeleton line long" /><span className="skeleton line short" /></div> : null}
 
       {forbidden ? (
-        <div className="card">
-          <h2>Not available</h2>
-          <p className="muted">
+        <div className="state-box">
+          <span className="state-icon" aria-hidden>⊘</span>
+          <h2 className="state-title">Not available</h2>
+          <p className="state-desc">
             You do not have access to this inspection. Only the assigned technician (or operations) may open it.
           </p>
         </div>
       ) : null}
 
       {missing ? (
-        <div className="card">
-          <h2>Inspection not found</h2>
-          <p className="muted">This link may be out of date. Check with operations for the current inspection link.</p>
+        <div className="state-box">
+          <span className="state-icon" aria-hidden>📋</span>
+          <h2 className="state-title">Inspection not found</h2>
+          <p className="state-desc">This link may be out of date. Check with operations for the current inspection link.</p>
         </div>
       ) : null}
 
       {error ? (
         <div className="card">
-          <div className="error">{error}</div>
-          <button className="ghost" onClick={() => void load()}>
+          <div className="alert alert-danger"><span className="alert-icon" aria-hidden>⚠</span><span>{error}</span></div>
+          <button className="ghost" style={{ width: "auto" }} onClick={() => void load()}>
             Retry
           </button>
         </div>
@@ -284,7 +278,7 @@ export default function PdiDetailPage() {
             </div>
             <div className="row">
               <span className="k">Status</span>
-              <span className="status">{STATUS_LABELS[order.status] ?? order.status}</span>
+              <StatusBadge status={order.status} category="pdi" />
             </div>
             <div className="row">
               <span className="k">Machine</span>
@@ -369,18 +363,24 @@ export default function PdiDetailPage() {
                     onChange={(e) => patchRow(row.code, { note: e.target.value })}
                   />
                   <div className="inline" style={{ marginTop: 8 }}>
-                    <input
-                      type="file"
-                      accept="image/*,application/pdf"
-                      disabled={row.uploading}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) void uploadEvidence(row.code, file);
-                        e.target.value = "";
-                      }}
-                    />
-                    {row.uploading ? <span className="muted">Uploading…</span> : null}
-                    {row.assetId ? <span className="muted">Evidence attached{row.assetName ? `: ${row.assetName}` : ""}</span> : null}
+                    {isPresentationMode ? (
+                      <span className="muted">Evidence upload disabled in Presentation Mode (demo — nothing stored).</span>
+                    ) : (
+                      <>
+                        <input
+                          type="file"
+                          accept="image/*,application/pdf"
+                          disabled={row.uploading}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) void uploadEvidence(row.code, file);
+                            e.target.value = "";
+                          }}
+                        />
+                        {row.uploading ? <span className="muted">Uploading…</span> : null}
+                        {row.assetId ? <span className="muted">Evidence attached{row.assetName ? `: ${row.assetName}` : ""}</span> : null}
+                      </>
+                    )}
                   </div>
                   {row.uploadError ? <div className="error">{row.uploadError}</div> : null}
                 </div>
@@ -411,7 +411,7 @@ export default function PdiDetailPage() {
               <h2>Result</h2>
               <div className="row">
                 <span className="k">Outcome</span>
-                <span className="status">{STATUS_LABELS[order.status] ?? order.status}</span>
+                <StatusBadge status={order.status} category="pdi" />
               </div>
               {order.summary ? (
                 <div className="row">
@@ -446,15 +446,11 @@ export default function PdiDetailPage() {
       ) : null}
 
       {actionError ? (
-        <div className="card">
-          <div className="error">{actionError}</div>
-        </div>
+        <div className="alert alert-danger"><span className="alert-icon" aria-hidden>⚠</span><span>{actionError}</span></div>
       ) : null}
       {success ? (
-        <div className="card">
-          <div className="muted">{success}</div>
-        </div>
+        <div className="alert alert-success"><span className="alert-icon" aria-hidden>✓</span><span>{success}</span></div>
       ) : null}
-    </main>
+    </RoleCommandShell>
   );
 }

@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { api, ApiError, type DirectoryOperatorProfile } from "@/lib/api";
 import { naira, OperatorAvatar, RatingBadge } from "@/components/OperatorCard";
+import { StatusBadge } from "@/components/StatusBadge";
 
 /**
  * Customer-facing operator profile (UX correction §5.2). Renders only the
@@ -42,7 +43,7 @@ export default function OperatorProfilePage() {
   return (
     <main className="shell wide">
       <div className="brand">
-        <h1>Abuja Machinery</h1>
+        <h1>Rivet</h1>
         <span>operator profile</span>
       </div>
       <p className="muted">
@@ -75,7 +76,7 @@ export default function OperatorProfilePage() {
                   <RatingBadge operator={operator} />
                   <span>{operator.completedJobs} completed job{operator.completedJobs === 1 ? "" : "s"}</span>
                   {operator.yearsExperience ? <span>{operator.yearsExperience} yrs experience</span> : null}
-                  <span>{operator.availabilityStatus}</span>
+                  <StatusBadge status={operator.availabilityStatus} category="availability" />
                   {operator.serviceAreas.length > 0 ? (
                     <span>{operator.serviceAreas.map((s) => s.name).join(", ")}</span>
                   ) : null}

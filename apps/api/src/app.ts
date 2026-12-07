@@ -156,6 +156,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     service: env.SERVICE_NAME,
     version: env.APP_VERSION,
     commit: env.APP_COMMIT,
+    appMode: env.APP_MODE,
     docs: "/health",
   }));
 

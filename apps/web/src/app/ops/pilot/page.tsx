@@ -78,21 +78,21 @@ export default function PilotPage() {
   }
 
   if (loading) {
-    return <main className="shell"><p className="muted">Loading…</p></main>;
+    return <div><p className="muted">Loading…</p></div>;
   }
 
   const config = overview?.config;
   const scorecard = overview?.scorecard;
 
   return (
-    <main className="shell">
+    <div>
       <div className="brand">
         <h1>Pilot console</h1>
         <span>controls · scorecard · interventions · debriefs</span>
       </div>
       <p className="muted"><Link href="/ops">← Back to operations board</Link></p>
 
-      {error ? <div className="card"><div className="error">{error}</div></div> : null}
+      {error ? <div className="alert alert-danger"><span className="alert-icon" aria-hidden>⚠</span><span>{error}</span></div> : null}
 
       <div className="card">
         <h2>Controls</h2>
@@ -196,7 +196,7 @@ export default function PilotPage() {
               <div className="row" key={item.key}>
                 <span className="k">{item.label}</span>
                 <span>
-                  <span style={{ color: item.met ? "#1e8449" : "#b9770e", fontWeight: 600 }}>
+                  <span style={{ color: item.met ? "var(--color-success)" : "var(--color-warning)", fontWeight: 600 }}>
                     {item.actual === null ? "n/a" : item.unit === "pct" ? `${item.actual}%` : item.actual}
                   </span>
                   <span className="muted">
@@ -347,6 +347,6 @@ export default function PilotPage() {
           <p className="muted" style={{ marginTop: 12 }}>No debriefs recorded.</p>
         )}
       </div>
-    </main>
+    </div>
   );
 }

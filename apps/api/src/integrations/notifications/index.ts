@@ -1,5 +1,5 @@
 import Twilio from "twilio";
-import { env } from "../../env.js";
+import { env, isPresentation } from "../../env.js";
 
 export type OutboundChannel = "SMS" | "WHATSAPP" | "EMAIL";
 
@@ -75,6 +75,13 @@ let provider: NotificationProvider | null = null;
 
 export function getNotificationProvider(): NotificationProvider {
   if (provider) return provider;
+
+  // Presentation Mode never sends a real message or spends provider credits,
+  // even if live credentials happen to be present in the environment.
+  if (isPresentation) {
+    provider = new ConsoleNotificationProvider();
+    return provider;
+  }
 
   if (env.NOTIFICATIONS_PROVIDER === "twilio") {
     if (!env.TWILIO_ACCOUNT_SID || !env.TWILIO_AUTH_TOKEN) {

@@ -3,8 +3,10 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { api, ApiError, clearTokens, getAccessToken, type CurrentUser } from "@/lib/api";
+import { api, ApiError, clearTokens, getAccessToken, type CurrentUser, type BookingSummary } from "@/lib/api";
 import PlatformDisclaimer from "@/components/PlatformDisclaimer";
+import { RoleCommandShell } from "@/components/RoleCommandShell";
+import { StatusBadge } from "@/components/StatusBadge";
 
 type Machine = Awaited<ReturnType<typeof api.machines>>["items"][number];
 type City = Awaited<ReturnType<typeof api.cities>>["items"][number];
@@ -23,6 +25,7 @@ export default function DashboardPage() {
   const [machines, setMachines] = useState<Machine[]>([]);
   const [cities, setCities] = useState<City[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [bookings, setBookings] = useState<BookingSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -33,16 +36,18 @@ export default function DashboardPage() {
     }
     void (async () => {
       try {
-        const [meRes, machinesRes, citiesRes, categoriesRes] = await Promise.all([
+        const [meRes, machinesRes, citiesRes, categoriesRes, bookingsRes] = await Promise.all([
           api.me(),
           api.machines(),
           api.cities(),
           api.categories(),
+          api.bookings(),
         ]);
         setMe(meRes);
         setMachines(machinesRes.items);
         setCities(citiesRes.items);
         setCategories(categoriesRes.items);
+        setBookings(bookingsRes.items);
       } catch (e) {
         if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
           clearTokens();
@@ -56,56 +61,52 @@ export default function DashboardPage() {
     })();
   }, [router]);
 
-  function logout() {
-    clearTokens();
-    router.replace("/");
-  }
-
   if (loading) {
     return (
-      <main className="shell">
+      <RoleCommandShell user={null}>
         <p className="muted">Loading…</p>
-      </main>
+      </RoleCommandShell>
     );
   }
 
   return (
-    <main className="shell">
-      <div className="brand">
-        <h1>Abuja Machinery</h1>
-        <span>operations console</span>
-      </div>
-
+    <RoleCommandShell user={me} title="Dashboard" headerActions={
+      <Link href="/book" className="btn sm">New booking</Link>
+    }>
       <PlatformDisclaimer variant="platform" />
 
       {error ? <div className="card"><div className="error">{error}</div></div> : null}
 
-      <div className="card">
-        <h2>Quick actions</h2>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <Link href="/book" className="ghost" style={{ textAlign: "center", padding: "11px 14px", border: "1px solid var(--border)", borderRadius: 10, flex: 1, minWidth: 150 }}>
-            Configure &amp; book
-          </Link>
-          <Link href="/directory" className="ghost" style={{ textAlign: "center", padding: "11px 14px", border: "1px solid var(--border)", borderRadius: 10, flex: 1, minWidth: 150 }}>
-            Supply directory
-          </Link>
-          <Link href="/partners" className="ghost" style={{ textAlign: "center", padding: "11px 14px", border: "1px solid var(--border)", borderRadius: 10, flex: 1, minWidth: 150 }}>
-            Partner workspace
-          </Link>
-          <Link href="/technician" className="ghost" style={{ textAlign: "center", padding: "11px 14px", border: "1px solid var(--border)", borderRadius: 10, flex: 1, minWidth: 150 }}>
-            PDI technician
-          </Link>
-          <Link href="/ops" className="ghost" style={{ textAlign: "center", padding: "11px 14px", border: "1px solid var(--border)", borderRadius: 10, flex: 1, minWidth: 150 }}>
-            Command centre
-          </Link>
+      {bookings.length > 0 ? (
+        <div className="card">
+          <h2>Your bookings ({bookings.length})</h2>
+          {bookings.map((b) => (
+            <div key={b.id} style={{ paddingBottom: 10, marginBottom: 10, borderBottom: "1px solid var(--border)" }}>
+              <div className="row" style={{ border: "none", padding: 0 }}>
+                <span><Link href={`/checkin?booking=${b.id}`}>{b.reference}</Link></span>
+                <StatusBadge status={b.status} category="booking" />
+              </div>
+              <div className="muted">
+                {new Date(b.startAt).toLocaleDateString()} → {new Date(b.endAt).toLocaleDateString()} · {naira(b.customerTotalMinor)}
+              </div>
+            </div>
+          ))}
         </div>
-      </div>
+      ) : (
+        <div className="card">
+          <h2>Your bookings</h2>
+          <div className="state-box" style={{ padding: "24px 16px" }}>
+            <p className="state-desc">No bookings yet. Start by configuring a new equipment package.</p>
+            <Link href="/book" className="btn sm" style={{ marginTop: 8 }}>Build your equipment package</Link>
+          </div>
+        </div>
+      )}
 
       {me ? (
         <div className="card">
           <h2>{me.fullName}</h2>
           <div className="row"><span className="k">Phone</span><span>{me.phoneE164}</span></div>
-          <div className="row"><span className="k">Status</span><span>{me.status}</span></div>
+          <div className="row"><span className="k">Status</span><StatusBadge status={me.status} category="verification" /></div>
           <div className="row">
             <span className="k">Organisation</span>
             <span>{me.organisations.map((o) => `${o.name} (${o.type})`).join(", ") || "—"}</span>
@@ -113,7 +114,6 @@ export default function DashboardPage() {
           <div style={{ marginTop: 12 }}>
             {me.roles.map((r) => <span key={r} className="pill">{r}</span>)}
           </div>
-          <button className="ghost" onClick={logout}>Sign out</button>
         </div>
       ) : null}
 
@@ -160,6 +160,6 @@ export default function DashboardPage() {
           ))
         )}
       </div>
-    </main>
+    </RoleCommandShell>
   );
 }
