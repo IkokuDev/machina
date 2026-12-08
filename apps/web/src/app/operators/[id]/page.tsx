@@ -43,7 +43,7 @@ export default function OperatorProfilePage() {
   return (
     <main className="shell wide">
       <div className="brand">
-        <h1>Rivet</h1>
+        <h1>Groundline</h1>
         <span>operator profile</span>
       </div>
       <p className="muted">

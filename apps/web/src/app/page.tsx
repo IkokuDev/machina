@@ -81,7 +81,7 @@ export default function HomePage() {
     <main className="site">
       <nav className="nav">
         <div className="brand">
-          <h1>Rivet</h1>
+          <h1>Groundline</h1>
           <span>mobilisation, connected</span>
         </div>
         <div className="nav-links">
@@ -106,7 +106,7 @@ export default function HomePage() {
           <span className="eyebrow">Abuja FCT &amp; corridors</span>
           <h1>Heavy machinery, on site and on time.</h1>
           <p className="lede">
-            <strong>Every part of the job, connected.</strong> We don&apos;t just list excavators and
+            <strong>From machine to mobilisation.</strong> We don&apos;t just list excavators and
             loaders. We orchestrate the whole job — machine availability, certified operators, lowbed
             mobilisation, pre-delivery inspection and confirmation — with one transparent price and
             escrowed payment.
@@ -317,7 +317,7 @@ export default function HomePage() {
       </section>
 
       <footer className="site-footer">
-        <span>© {new Date().getFullYear()} Rivet — heavy machinery mobilisation, connected.</span>
+        <span>© {new Date().getFullYear()} Groundline — heavy machinery mobilisation, connected.</span>
         <span className="inline">
           <Link href="/book">Build a package</Link>
           <Link href="/signup">Create an account</Link>

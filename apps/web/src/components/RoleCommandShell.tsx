@@ -25,6 +25,11 @@ interface NavItem {
   icon: string;
   /** Roles that can see this item. If omitted, visible to all authenticated users. */
   roles?: string[];
+  /**
+   * Permission required to see this item (server-side permission gate is the
+   * real boundary; this only keeps the menu honest). If omitted, no extra gate.
+   */
+  permission?: string;
 }
 
 const CUSTOMER_NAV: NavItem[] = [
@@ -48,6 +53,11 @@ const OPS_NAV: NavItem[] = [
   { href: "/ops", label: "Command centre", icon: "🎛" },
   { href: "/ops/compliance", label: "Compliance", icon: "📋" },
   { href: "/ops/finance", label: "Finance", icon: "💰" },
+  { href: "/ops/approvals", label: "Approvals", icon: "✍", permission: "approval:read" },
+  { href: "/ops/audit", label: "Audit trail", icon: "🧾", permission: "audit:read" },
+  { href: "/ops/finance/ledger", label: "Ledger", icon: "📗", permission: "ledger:read" },
+  { href: "/ops/finance/reconciliation", label: "Reconciliation", icon: "🔁", permission: "reconciliation:view" },
+  { href: "/ops/finance/exceptions", label: "Finance exceptions", icon: "⚠", permission: "reconciliation:view" },
   { href: "/ops/flags", label: "Feature flags", icon: "🚩" },
   { href: "/ops/jobs", label: "Background jobs", icon: "⚙" },
   { href: "/ops/observability", label: "Observability", icon: "📊" },
@@ -56,8 +66,8 @@ const OPS_NAV: NavItem[] = [
   { href: "/ops/config", label: "Configuration", icon: "⚙" },
 ];
 
-/** Determine which nav groups to show based on the user's roles. */
-function navForUser(roles: string[]): NavItem[] {
+/** Determine which nav groups to show based on the user's roles and permissions. */
+function navForUser(roles: string[], permissions: string[] = []): NavItem[] {
   const items: NavItem[] = [];
   const hasOps = roles.some((r) =>
     ["SUPER_ADMIN", "OPERATIONS_AGENT", "FINANCE_ADMIN", "COMPLIANCE_ADMIN"].includes(r),
@@ -68,10 +78,12 @@ function navForUser(roles: string[]): NavItem[] {
   );
   const isTechnician = roles.includes("PDI_TECHNICIAN");
 
+  const permitted = (item: NavItem) => !item.permission || permissions.includes(item.permission);
+
   if (isCustomer) items.push(...CUSTOMER_NAV);
   if (isPartner) items.push(...PARTNER_NAV);
   if (isTechnician) items.push(...TECHNICIAN_NAV);
-  if (hasOps) items.push(...OPS_NAV);
+  if (hasOps) items.push(...OPS_NAV.filter(permitted));
 
   // If nothing matched (e.g. a new account with no role yet), show a dashboard link.
   if (items.length === 0) items.push(...CUSTOMER_NAV);
@@ -142,7 +154,8 @@ export function RoleCommandShell({ children, title, headerActions, user }: RoleC
 
   const effectiveUser = user ?? fetchedUser;
   const roles = effectiveUser?.roles ?? [];
-  const navItems = navForUser(roles);
+  const permissions = effectiveUser?.permissions ?? [];
+  const navItems = navForUser(roles, permissions);
   const userName = effectiveUser?.fullName ?? "Account";
 
   function handleLogout() {
@@ -196,7 +209,7 @@ export function RoleCommandShell({ children, title, headerActions, user }: RoleC
       {/* Desktop sidebar */}
       <div className="rcs-sidebar">
         <div className="rcs-sidebar-brand">
-          <h2>Rivet</h2>
+          <h2>Groundline</h2>
           <span>mobilisation, connected</span>
         </div>
         {sidebarNav}
@@ -205,7 +218,7 @@ export function RoleCommandShell({ children, title, headerActions, user }: RoleC
 
       {/* Mobile top bar */}
       <div className="rcs-mobile-bar">
-        <span className="rcs-mobile-brand">Rivet</span>
+        <span className="rcs-mobile-brand">Groundline</span>
         <button
           type="button"
           className="rcs-menu-btn"
@@ -237,7 +250,7 @@ export function RoleCommandShell({ children, title, headerActions, user }: RoleC
               ✕
             </button>
             <div className="rcs-sidebar-brand">
-              <h2>Rivet</h2>
+              <h2>Groundline</h2>
             </div>
             {sidebarNav}
             {sidebarFooter}

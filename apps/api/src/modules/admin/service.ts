@@ -434,6 +434,89 @@ const EXCEPTION_KINDS: ExceptionKind[] = [
   },
 ];
 
+/** Age beyond which a pending approval is highlighted as ageing. */
+const APPROVAL_AGEING_WARN_HOURS = 24;
+
+/**
+ * Admin-controls summary cards (hardening §9). Every figure is derived on read,
+ * and each card is only returned to a caller who holds the permission needed to
+ * act on it — a caller never receives a sensitive amount they cannot view.
+ */
+export async function adminControlsSummary(
+  app: FastifyInstance,
+  permissions: Set<Permission>,
+  opts: { periodDays?: number } = {},
+) {
+  const periodDays = opts.periodDays ?? 7;
+  const now = new Date();
+  const periodStart = new Date(now.getTime() - periodDays * 86_400_000);
+  const ageingBefore = new Date(now.getTime() - APPROVAL_AGEING_WARN_HOURS * 3_600_000);
+
+  const cards: Record<string, unknown> = {};
+
+  if (permissions.has("approval:read")) {
+    const [pending, ageing] = await Promise.all([
+      app.prisma.approvalRequest.count({ where: { status: "PENDING" } }),
+      app.prisma.approvalRequest.count({ where: { status: "PENDING", requestedAt: { lt: ageingBefore } } }),
+    ]);
+    cards.approvals = { pending, ageingBeyondHours: APPROVAL_AGEING_WARN_HOURS, ageing };
+  }
+
+  if (permissions.has("payout:read")) {
+    cards.payoutsAwaitingApproval = await app.prisma.payout.count({ where: { status: "PENDING" } });
+  }
+  if (permissions.has("refund:manage")) {
+    cards.refundsAwaitingApproval = await app.prisma.refund.count({ where: { status: "PENDING" } });
+  }
+
+  if (permissions.has("audit:read")) {
+    const [piiEvents, alerts] = await Promise.all([
+      app.prisma.auditEvent.count({
+        where: { action: { in: ["pii.revealed", "pii.downloaded"] }, createdAt: { gte: periodStart } },
+      }),
+      app.prisma.suspiciousActionAlert.count({ where: { status: "OPEN" } }),
+    ]);
+    cards.piiAccessEvents = { periodDays, count: piiEvents };
+    cards.suspiciousAlerts = { open: alerts };
+  }
+
+  if (permissions.has("reconciliation:view")) {
+    const highValueThreshold = BigInt(env.RECONCILIATION_HIGH_VALUE_MINOR);
+    const [unmatched, exceptions, highValue] = await Promise.all([
+      app.prisma.reconciliationItem.count({ where: { status: { in: ["UNMATCHED", "PARTIAL"] } } }),
+      app.prisma.reconciliationItem.count({ where: { status: "EXCEPTION" } }),
+      app.prisma.reconciliationItem.count({
+        where: { status: "EXCEPTION", amountMinor: { gte: highValueThreshold } },
+      }),
+    ]);
+    cards.reconciliation = { unmatched, exceptions, highValueExceptions: highValue };
+  }
+
+  if (permissions.has("ledger:read")) {
+    const suspense = await app.prisma.ledgerEntry.groupBy({
+      by: ["direction"],
+      where: { accountCode: "9000" },
+      _sum: { amountMinor: true },
+    });
+    const debits = suspense.find((s) => s.direction === "DEBIT")?._sum.amountMinor ?? 0n;
+    const credits = suspense.find((s) => s.direction === "CREDIT")?._sum.amountMinor ?? 0n;
+    cards.suspenseBalanceMinor = debits - credits;
+  }
+
+  if (permissions.has("observability:read") || permissions.has("audit:read")) {
+    const failed = await app.prisma.auditEvent.count({
+      where: {
+        outcome: "FAILURE",
+        createdAt: { gte: periodStart },
+        OR: [{ action: { contains: "provider" } }, { action: { contains: "webhook" } }],
+      },
+    });
+    cards.failedProviderEvents = { periodDays, count: failed };
+  }
+
+  return { generatedAt: now, periodDays, cards };
+}
+
 const SEVERITY_RANK: Record<ExceptionSeverity, number> = { critical: 0, warning: 1, info: 2 };
 
 function visibleKinds(permissions: Set<Permission>, kind?: string): ExceptionKind[] {

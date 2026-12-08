@@ -14,7 +14,7 @@ export default function PresentationModeBanner() {
       <span className="presentation-banner-dot" aria-hidden>
         ●
       </span>
-      <strong>Rivet Presentation Mode</strong>
+      <strong>Groundline Presentation Mode</strong>
       <span className="presentation-banner-text">
         Demo data only. AWS/S3, live KYC uploads, external messaging, and live payments are disabled.
       </span>

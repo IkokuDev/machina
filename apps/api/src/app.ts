@@ -32,6 +32,9 @@ import { jobsRoutes } from "./modules/jobs/routes.js";
 import { adminRoutes } from "./modules/admin/routes.js";
 import { flagRoutes } from "./modules/flags/routes.js";
 import { pilotRoutes } from "./modules/pilot/routes.js";
+import { approvalRoutes } from "./modules/approvals/routes.js";
+import { ledgerRoutes } from "./modules/ledger/routes.js";
+import { reconciliationRoutes } from "./modules/reconciliation/routes.js";
 
 /**
  * Compose the modular monolith. Each domain module registers its own routes;
@@ -151,6 +154,10 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(adminRoutes);
   await app.register(flagRoutes);
   await app.register(pilotRoutes);
+  // Admin-controls hardening: maker-checker, internal ledger, reconciliation.
+  await app.register(approvalRoutes);
+  await app.register(ledgerRoutes);
+  await app.register(reconciliationRoutes);
 
   app.get("/", async () => ({
     service: env.SERVICE_NAME,

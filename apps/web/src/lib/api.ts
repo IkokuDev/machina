@@ -614,6 +614,294 @@ export interface AdminConfig {
   }[];
 }
 
+// --- Admin controls: maker-checker approvals (hardening §3–§4) -------------
+
+/** Queue row for a maker-checker request (snapshots are only on the detail view). */
+export interface ApprovalListItem {
+  id: string;
+  actionType: string;
+  resourceType: string;
+  resourceId: string;
+  status: string;
+  risk: string;
+  requestedById: string | null;
+  reason: string | null;
+  providerReference: string | null;
+  requestedAt: string;
+  expiresAt: string | null;
+  decidedAt: string | null;
+}
+
+/** One append-only decision/execution event on a request. */
+export interface ApprovalEventView {
+  id: string;
+  approvalId: string;
+  eventType: string;
+  actorUserId: string | null;
+  actorRole: string | null;
+  reason: string | null;
+  providerReference: string | null;
+  detailJson: unknown;
+  occurredAt: string;
+}
+
+/** Full request including masked before/after snapshots and its history. */
+export interface ApprovalDetail {
+  id: string;
+  actionType: string;
+  resourceType: string;
+  resourceId: string;
+  status: string;
+  risk: string;
+  requestedById: string | null;
+  decidedById: string | null;
+  reason: string | null;
+  decisionReason: string | null;
+  providerReference: string | null;
+  idempotencyKey: string | null;
+  correlationId: string | null;
+  requestSnapshotJson: unknown;
+  beforeSnapshotJson: unknown;
+  afterSnapshotJson: unknown;
+  requestedAt: string;
+  decidedAt: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  events: ApprovalEventView[];
+}
+
+export interface ApprovalListResult {
+  items: ApprovalListItem[];
+  nextCursor: string | null;
+}
+
+// --- Immutable audit trail (hardening §5) ---------------------------------
+
+export interface AuditEventView {
+  id: string;
+  actorUserId: string | null;
+  organisationId: string | null;
+  actorRole: string | null;
+  action: string;
+  entityType: string;
+  entityId: string;
+  resourceType: string | null;
+  resourceId: string | null;
+  outcome: string;
+  source: string;
+  beforeJson: unknown;
+  afterJson: unknown;
+  metadataJson: unknown;
+  reason: string | null;
+  providerReference: string | null;
+  correlationId: string | null;
+  sourceChannel: string;
+  requestId: string | null;
+  ip: string | null;
+  userAgent: string | null;
+  createdAt: string;
+}
+
+export interface AuditSearchResult {
+  items: AuditEventView[];
+  nextCursor: string | null;
+  appendOnly: boolean;
+}
+
+export interface AuditExportResult {
+  exportedAt: string;
+  count: number;
+  items: AuditEventView[];
+}
+
+export interface SuspiciousAlertView {
+  id: string;
+  rule: string;
+  severity: string;
+  actorUserId: string | null;
+  message: string;
+  count: number;
+  windowMinutes: number;
+  status: string;
+  resolvedById: string | null;
+  resolvedAt: string | null;
+  resolutionReason: string | null;
+  detailJson: unknown;
+  detectedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** A deterministic alert finding returned by an evaluation run. */
+export interface AlertFindingView {
+  rule: string;
+  severity: string;
+  actorUserId: string | null;
+  count: number;
+  windowMinutes: number;
+  message: string;
+}
+
+/** Masked (safe-to-render) view of a PII-bearing resource. */
+export interface PiiMaskedView {
+  resourceType: string;
+  resourceId: string;
+  label: string;
+  fields: { field: string; label: string; masked: string | null; revealable: boolean }[];
+}
+
+/** Revealed PII — only ever returned by the reason-gated, audited reveal. */
+export interface PiiRevealView {
+  resourceType: string;
+  resourceId: string;
+  label: string;
+  fields: { field: string; label: string; value: string | null }[];
+  accessLogged: boolean;
+  notice: string;
+}
+
+export interface PiiDownloadResult {
+  resourceType: string;
+  resourceId: string;
+  label: string;
+  url: string;
+  expiresAt: string;
+  simulated: boolean;
+  accessLogged: boolean;
+  notice: string;
+}
+
+// --- Internal financial ledger (hardening §7) -----------------------------
+
+export interface LedgerAccountBalanceView {
+  code: string;
+  name: string;
+  category: string;
+  currencyCode: string;
+  debitMinor: string;
+  creditMinor: string;
+  balanceMinor: string;
+}
+
+export interface PostingLegTemplateView {
+  accountCode: string;
+  direction: string;
+  amountFrom: string;
+  description: string;
+}
+
+export interface PostingRuleView {
+  description: string;
+  legs: PostingLegTemplateView[];
+}
+
+export interface LedgerEntryView {
+  id: string;
+  transactionId: string;
+  accountCode: string;
+  direction: string;
+  amountMinor: string;
+  currencyCode: string;
+  entryType: string;
+  bookingId: string | null;
+  paymentId: string | null;
+  payoutId: string | null;
+  refundId: string | null;
+  externalReference: string | null;
+  occurredAt: string;
+}
+
+export interface LedgerTransactionView {
+  id: string;
+  transactionType: string;
+  status: string;
+  description: string;
+  source: string;
+  externalReference: string | null;
+  bookingId: string | null;
+  occurredAt: string;
+  postedAt: string | null;
+  createdAt: string;
+  entries: LedgerEntryView[];
+}
+
+// --- Reconciliation (hardening §8) ----------------------------------------
+
+export interface ReconciliationItemView {
+  id: string;
+  sourceType: string;
+  externalReference: string | null;
+  internalReference: string | null;
+  bookingId: string | null;
+  amountMinor: string | null;
+  currencyCode: string | null;
+  transactionDate: string | null;
+  status: string;
+  exceptionType: string | null;
+  ageingBucket: string | null;
+  assignedToUserId: string | null;
+  resolutionReason: string | null;
+  resolvedById: string | null;
+  resolvedAt: string | null;
+  ledgerTransactionId: string | null;
+  importBatch: string | null;
+  synthetic: boolean;
+  rawMetadataJson: unknown;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReconciliationItemDetail extends ReconciliationItemView {
+  events: {
+    id: string;
+    itemId: string;
+    eventType: string;
+    fromStatus: string | null;
+    toStatus: string | null;
+    actorUserId: string | null;
+    reason: string | null;
+    detailJson: unknown;
+    occurredAt: string;
+  }[];
+}
+
+export interface ReconciliationDashboardView {
+  totals: { byStatus: { status: string; count: number }[]; total: number };
+  unmatchedByCurrency: { currency: string; amountMinor: string; count: number }[];
+  ageing: { bucket: string; count: number }[];
+  assignedToMe: number;
+  highValueExceptions: number;
+  bySource: { sourceType: string; count: number }[];
+  recentResolutions: { id: string; status: string; resolutionReason: string | null; resolvedAt: string | null }[];
+  suspenseBalanceMinor: string;
+  lastImportAt: string | null;
+}
+
+export interface ReconciliationImportResult {
+  batch: string;
+  imported: number;
+  matched: number;
+  exceptions: number;
+  unmatched: number;
+}
+
+/** Permission-scoped summary cards for the admin-controls dashboard (hardening §9). */
+export interface AdminControlsSummary {
+  generatedAt: string;
+  periodDays: number;
+  cards: {
+    approvals?: { pending: number; ageingBeyondHours: number; ageing: number };
+    payoutsAwaitingApproval?: number;
+    refundsAwaitingApproval?: number;
+    piiAccessEvents?: { periodDays: number; count: number };
+    suspiciousAlerts?: { open: number };
+    reconciliation?: { unmatched: number; exceptions: number; highValueExceptions: number };
+    suspenseBalanceMinor?: string;
+    failedProviderEvents?: { periodDays: number; count: number };
+  };
+}
+
 // --- Geospatial + site pinning (Workstream E) ------------------------------
 
 export interface GeoPlace {
@@ -1356,4 +1644,225 @@ export const api = {
     wouldRecommend?: boolean;
     notes?: string;
   }) => request<PilotDebrief>("/v1/admin/pilot/debriefs", { method: "POST", auth: true, body: input }),
+
+  // --- Admin controls: maker-checker approvals (hardening §3–§4) -----------
+  adminControls: (periodDays = 7) =>
+    request<AdminControlsSummary>(`/v1/admin/admin-controls?periodDays=${periodDays}`, { auth: true }),
+
+  approvals: (
+    params: {
+      status?: string;
+      actionType?: string;
+      resourceType?: string;
+      requestedById?: string;
+      limit?: number;
+      cursor?: string;
+    } = {},
+  ) =>
+    request<ApprovalListResult>(`/v1/admin/approvals${toQuery(params)}`, { auth: true }),
+
+  approval: (id: string) => request<ApprovalDetail>(`/v1/admin/approvals/${id}`, { auth: true }),
+
+  initiateApproval: (input: {
+    actionType: string;
+    resourceType: string;
+    resourceId: string;
+    reason?: string;
+    requestSnapshot?: unknown;
+    beforeSnapshot?: unknown;
+    afterSnapshot?: unknown;
+    providerReference?: string | null;
+    idempotencyKey?: string | null;
+    correlationId?: string | null;
+  }) => request<ApprovalDetail>("/v1/admin/approvals", { method: "POST", auth: true, body: input }),
+
+  approveApproval: (id: string, reason?: string) =>
+    request<ApprovalDetail>(`/v1/admin/approvals/${id}/approve`, { method: "POST", auth: true, body: { reason } }),
+
+  rejectApproval: (id: string, reason: string) =>
+    request<ApprovalDetail>(`/v1/admin/approvals/${id}/reject`, { method: "POST", auth: true, body: { reason } }),
+
+  cancelApproval: (id: string, reason: string) =>
+    request<ApprovalDetail>(`/v1/admin/approvals/${id}/cancel`, { method: "POST", auth: true, body: { reason } }),
+
+  // --- Immutable audit trail (hardening §5) -------------------------------
+  auditEvents: (
+    params: {
+      actorUserId?: string;
+      action?: string;
+      resourceType?: string;
+      resourceId?: string;
+      bookingId?: string;
+      outcome?: string;
+      source?: string;
+      providerReference?: string;
+      correlationId?: string;
+      from?: string;
+      to?: string;
+      limit?: number;
+      cursor?: string;
+    } = {},
+  ) => request<AuditSearchResult>(`/v1/admin/audit-events${toQuery(params)}`, { auth: true }),
+
+  auditEvent: (id: string) => request<AuditEventView>(`/v1/admin/audit-events/${id}`, { auth: true }),
+
+  exportAuditEvents: (params: Record<string, unknown> = {}) =>
+    request<AuditExportResult>("/v1/admin/audit-events/export", { method: "POST", auth: true, body: params }),
+
+  alerts: (params: { status?: string; rule?: string; actorUserId?: string; limit?: number; cursor?: string } = {}) =>
+    request<{ items: SuspiciousAlertView[]; nextCursor: string | null }>(
+      `/v1/admin/alerts${toQuery(params)}`,
+      { auth: true },
+    ),
+
+  evaluateAlerts: (params: Record<string, unknown> = {}) =>
+    request<{ findings: AlertFindingView[]; created: number }>("/v1/admin/alerts/evaluate", {
+      method: "POST",
+      auth: true,
+      body: params,
+    }),
+
+  resolveAlert: (id: string, reason: string) =>
+    request<SuspiciousAlertView>(`/v1/admin/alerts/${id}/resolve`, { method: "POST", auth: true, body: { reason } }),
+
+  // --- PII access (hardening §6) ------------------------------------------
+  maskedPii: (resourceType: string, resourceId: string) =>
+    request<PiiMaskedView>(`/v1/admin/pii/${resourceType}/${resourceId}/masked`, { auth: true }),
+
+  revealPii: (resourceType: string, resourceId: string, reason: string) =>
+    request<PiiRevealView>(`/v1/admin/pii/${resourceType}/${resourceId}/reveal`, {
+      method: "POST",
+      auth: true,
+      body: { reason },
+    }),
+
+  downloadPii: (resourceType: string, resourceId: string, reason: string) =>
+    request<PiiDownloadResult>(`/v1/admin/pii/${resourceType}/${resourceId}/download`, {
+      method: "POST",
+      auth: true,
+      body: { reason },
+    }),
+
+  // --- Internal financial ledger (hardening §7) ---------------------------
+  ledgerAccounts: () =>
+    request<{ disclaimer: string; items: LedgerAccountBalanceView[] }>("/v1/admin/ledger/accounts", { auth: true }),
+
+  ledgerPostingRules: () =>
+    request<{ disclaimer: string; rules: Record<string, PostingRuleView> }>("/v1/admin/ledger/posting-rules", {
+      auth: true,
+    }),
+
+  ledgerTransactions: (
+    params: { transactionType?: string; bookingId?: string; limit?: number; cursor?: string } = {},
+  ) =>
+    request<{ disclaimer: string; items: LedgerTransactionView[]; nextCursor: string | null }>(
+      `/v1/admin/ledger/transactions${toQuery(params)}`,
+      { auth: true },
+    ),
+
+  ledgerTransaction: (id: string) =>
+    request<{ disclaimer: string; transaction: LedgerTransactionView }>(`/v1/admin/ledger/transactions/${id}`, {
+      auth: true,
+    }),
+
+  /** Post a balanced manual correction (requires `ledger:adjust`; audited). */
+  ledgerAdjust: (input: {
+    debitAccountCode: string;
+    creditAccountCode: string;
+    amountMinor: string;
+    currencyCode?: string;
+    description: string;
+    bookingId?: string | null;
+  }) =>
+    request<{ disclaimer: string; transactionId: string; status: string; idempotent: boolean }>(
+      "/v1/admin/ledger/adjust",
+      { method: "POST", auth: true, body: input },
+    ),
+
+  reverseLedgerTransaction: (id: string, reason: string) =>
+    request<{ disclaimer: string; transactionId: string; status: string; idempotent: boolean }>(
+      `/v1/admin/ledger/transactions/${id}/reverse`,
+      { method: "POST", auth: true, body: { reason } },
+    ),
+
+  // --- Reconciliation (hardening §8) --------------------------------------
+  reconciliation: () => request<ReconciliationDashboardView>("/v1/admin/reconciliation", { auth: true }),
+
+  reconciliationItems: (
+    params: {
+      status?: string;
+      sourceType?: string;
+      assignedToUserId?: string;
+      bookingId?: string;
+      minAmountMinor?: string;
+      limit?: number;
+      cursor?: string;
+    } = {},
+  ) =>
+    request<{ items: ReconciliationItemView[]; nextCursor: string | null }>(
+      `/v1/admin/reconciliation/items${toQuery(params)}`,
+      { auth: true },
+    ),
+
+  reconciliationItem: (id: string) =>
+    request<ReconciliationItemDetail>(`/v1/admin/reconciliation/items/${id}`, { auth: true }),
+
+  importReconciliation: (input: {
+    sourceType: string;
+    batchLabel?: string;
+    dateWindowDays?: number;
+    mode?: "records" | "synthetic";
+    records?: Record<string, unknown>[];
+    bookingReference?: string;
+  }) =>
+    request<ReconciliationImportResult>("/v1/admin/reconciliation/import", {
+      method: "POST",
+      auth: true,
+      body: input,
+    }),
+
+  assignReconciliationItem: (id: string, assignedToUserId: string | null) =>
+    request<ReconciliationItemView>(`/v1/admin/reconciliation/items/${id}/assign`, {
+      method: "POST",
+      auth: true,
+      body: { assignedToUserId },
+    }),
+
+  noteReconciliationItem: (id: string, note: string) =>
+    request<ReconciliationItemView>(`/v1/admin/reconciliation/items/${id}/note`, {
+      method: "POST",
+      auth: true,
+      body: { note },
+    }),
+
+  resolveReconciliationItem: (id: string, reason: string, ledgerTransactionId?: string | null) =>
+    request<ReconciliationItemView>(`/v1/admin/reconciliation/items/${id}/resolve`, {
+      method: "POST",
+      auth: true,
+      body: { reason, ledgerTransactionId: ledgerTransactionId ?? undefined },
+    }),
+
+  waiveReconciliationItem: (id: string, reason: string) =>
+    request<ReconciliationItemView>(`/v1/admin/reconciliation/items/${id}/waive`, {
+      method: "POST",
+      auth: true,
+      body: { reason },
+    }),
 };
+
+/** Build a `?a=1&b=2` suffix from defined, non-empty params. */
+function toQuery(params: Record<string, unknown>): string {
+  const qs = new URLSearchParams(
+    Object.entries(params)
+      .filter(([, v]) => v !== undefined && v !== null && v !== "")
+      .map(([k, v]) => [k, String(v)]),
+  ).toString();
+  return qs ? `?${qs}` : "";
+}
+
+/**
+ * Shared caveat shown wherever internal-ledger figures appear. Kept in sync
+ * with the string the API returns so the console and the API never disagree.
+ */
+export const LEDGER_DISCLAIMER =
+  "Groundline's internal ledger and workflow records do not constitute a regulated escrow, safeguarded client-money account, or bank settlement account.";

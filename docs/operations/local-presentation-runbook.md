@@ -1,6 +1,6 @@
 # Abuja Heavy Machinery MVP — Local Presentation Runbook
 
-> **Product name note:** the application now presents itself to users as **Rivet** (descriptor: *"Heavy machinery mobilisation, connected."*). This runbook keeps the document title requested by the owner; every screen the audience sees will show **Rivet**.
+> **Product name note:** the application now presents itself to users as **Groundline** (descriptor: *"Heavy machinery mobilisation, connected."*, tagline: *"From machine to mobilisation."*). This runbook keeps the document title requested by the owner; every screen the audience sees will show **Groundline**.
 
 This runbook is written for the project owner to rehearse and deliver the MVP presentation on a local computer. It uses the repository's real scripts, real ports, real routes, and the temporary **Presentation Mode** — no AWS, S3, KYC storage, live Paystack, SMS, WhatsApp, or email credentials are required.
 
@@ -285,7 +285,7 @@ Run this after the database, API, and web app are all up.
 | # | Check | How |
 | --- | --- | --- |
 | 1 | Web page loads | Open `http://localhost:3000` — the landing page renders. |
-| 2 | Presentation Mode banner visible | A banner at the top of every page reads **"Rivet Presentation Mode — Demo data only. AWS/S3, live KYC uploads, external messaging, and live payments are disabled."** |
+| 2 | Presentation Mode banner visible | A banner at the top of every page reads **"Groundline Presentation Mode — Demo data only. AWS/S3, live KYC uploads, external messaging, and live payments are disabled."** |
 | 3 | No AWS/S3 credentials required | `curl http://localhost:4000/health/ready` → storage detail `demo`; API start log has no S3 errors. |
 | 4 | No real KYC upload required | On `/signup` (supplier/operator intent) or PDI evidence, upload panels show **"Demo — uploads disabled"**. |
 | 5 | No live Paystack credentials required | `curl http://localhost:4000/health/ready` → payments `mock provider`. |
@@ -328,13 +328,13 @@ All routes below were confirmed in the repository. Line-up the personas by role 
 
 1. **Open the landing page** — `http://localhost:3000/`
    - Click: nothing yet.
-   - Appears: Rivet hero, coverage, pricing, the demo banner at the top.
+   - Appears: Groundline hero, coverage, pricing, the demo banner at the top.
    - If asked "is this real?": "This is the production landing page running in Presentation Mode."
 2. **Sign in as the customer** — go to `/login`, click **Demo personas → Demo Project Manager**.
    - Appears: a "Dev code: …" box (no SMS sent).
    - If asked: "In a live build this code arrives by SMS; in Presentation Mode it is shown on screen."
 3. **Enter the code → land on the customer dashboard** — `/dashboard`.
-   - Appears: role shell with Rivet wordmark, dashboard, and the platform disclaimer.
+   - Appears: role shell with Groundline wordmark, dashboard, and the platform disclaimer.
 4. **Start a new mobilisation request** — click **New booking** (or go to `/book`).
 5. **Choose your machine** — Step 1 "Machine" — select the synthetic **CAT 320 Excavator (20-ton)**.
 6. **Choose your operator** — Step 2 "Operator" — pick a platform operator (e.g. **Musa Ibrahim**) or owner-mandated, per the machine's rule.

@@ -48,7 +48,7 @@ export default function ConfirmPage() {
   return (
     <main className="shell">
       <div className="brand">
-        <h1>Rivet</h1>
+        <h1>Groundline</h1>
         <span>job confirmation</span>
       </div>
 

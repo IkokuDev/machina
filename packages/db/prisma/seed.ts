@@ -358,7 +358,7 @@ async function seedPolicies(cityId: string, createdById: string) {
 
 async function seedNotificationTemplates() {
   const templates: Array<{ key: string; channel: "SMS" | "WHATSAPP" | "EMAIL"; subject?: string; body: string }> = [
-    { key: "otp.login", channel: "SMS", body: "Your Rivet verification code is {{code}}. It expires in {{minutes}} minutes." },
+    { key: "otp.login", channel: "SMS", body: "Your Groundline verification code is {{code}}. It expires in {{minutes}} minutes." },
     { key: "supplier.confirm", channel: "WHATSAPP", body: "New booking request {{reference}} for {{machine}}. Reply to confirm or open {{link}}." },
     { key: "booking.confirmed", channel: "WHATSAPP", body: "Booking {{reference}} is confirmed. Dispatch details will follow." },
     { key: "pdi.scheduled", channel: "WHATSAPP", body: "Pre-delivery inspection for {{reference}} is scheduled for {{scheduledAt}}. Details: {{link}}" },

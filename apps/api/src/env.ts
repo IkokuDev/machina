@@ -110,6 +110,12 @@ const envSchema = z.object({
   FINANCE_APPROVAL_THRESHOLD_MINOR: z.coerce.number().int().nonnegative().default(50_000_000),
   /** Tolerance (minor units) allowed between a provider payment and the amount due. */
   PAYMENT_AMOUNT_TOLERANCE_MINOR: z.coerce.number().int().nonnegative().default(0),
+  /**
+   * Admin controls. A reconciliation item at or above this amount (minor units)
+   * is surfaced as a "high-value exception" on the finance console and feeds the
+   * deterministic suspicious-action rules. 20_000_000 kobo = ₦200,000.
+   */
+  RECONCILIATION_HIGH_VALUE_MINOR: z.coerce.number().int().nonnegative().default(20_000_000),
 
   ANALYTICS_ENABLED: z
     .enum(["true", "false"])

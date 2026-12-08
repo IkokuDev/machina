@@ -8,6 +8,7 @@ import {
   ApiError,
   clearTokens,
   getAccessToken,
+  type AdminControlsSummary,
   type AdminExceptionRow,
   type AdminOverview,
   type BookingSummary,
@@ -49,6 +50,7 @@ type Payouts = Awaited<ReturnType<typeof api.bookingPayouts>>["items"];
 export default function OpsPage() {
   const router = useRouter();
   const [overview, setOverview] = useState<AdminOverview | null>(null);
+  const [controls, setControls] = useState<AdminControlsSummary | null>(null);
   const [exceptions, setExceptions] = useState<AdminExceptionRow[]>([]);
   const [bookings, setBookings] = useState<BookingSummary[]>([]);
   const [selected, setSelected] = useState<BookingView | null>(null);
@@ -59,10 +61,16 @@ export default function OpsPage() {
   const [loading, setLoading] = useState(true);
 
   const refreshList = useCallback(async () => {
-    const [ov, ex, list] = await Promise.all([api.adminOverview(), api.adminExceptions({ limit: 25 }), api.bookings()]);
+    const [ov, ex, list, controlsRes] = await Promise.all([
+      api.adminOverview(),
+      api.adminExceptions({ limit: 25 }),
+      api.bookings(),
+      api.adminControls().catch(() => null),
+    ]);
     setOverview(ov);
     setExceptions(ex.items);
     setBookings(list.items);
+    setControls(controlsRes);
   }, []);
 
   const loadBooking = useCallback(async (id: string) => {
@@ -154,9 +162,66 @@ export default function OpsPage() {
         <Link href="/ops/flags">Feature flags</Link>
         {" · "}
         <Link href="/ops/pilot">Pilot</Link>
+        {" · "}
+        <Link href="/ops/approvals">Approvals</Link>
+        {" · "}
+        <Link href="/ops/audit">Audit</Link>
+        {" · "}
+        <Link href="/ops/finance/ledger">Ledger</Link>
+        {" · "}
+        <Link href="/ops/finance/reconciliation">Reconciliation</Link>
+        {" · "}
+        <Link href="/ops/finance/exceptions">Exceptions</Link>
       </p>
 
       {error ? <div className="alert alert-danger"><span className="alert-icon" aria-hidden>⚠</span><span>{error}</span></div> : null}
+
+      {controls ? (
+        <div className="card">
+          <h2>Admin controls</h2>
+          {controls.cards.approvals ? (
+            <div className="row">
+              <span className="k">Pending approvals</span>
+              <span>
+                {controls.cards.approvals.pending}
+                {controls.cards.approvals.ageing > 0
+                  ? ` · ${controls.cards.approvals.ageing} ageing beyond ${controls.cards.approvals.ageingBeyondHours}h`
+                  : ""}
+              </span>
+            </div>
+          ) : null}
+          {controls.cards.payoutsAwaitingApproval !== undefined ? (
+            <div className="row"><span className="k">Payouts awaiting approval</span><span>{controls.cards.payoutsAwaitingApproval}</span></div>
+          ) : null}
+          {controls.cards.refundsAwaitingApproval !== undefined ? (
+            <div className="row"><span className="k">Refunds awaiting approval</span><span>{controls.cards.refundsAwaitingApproval}</span></div>
+          ) : null}
+          {controls.cards.piiAccessEvents ? (
+            <div className="row">
+              <span className="k">PII access events ({controls.cards.piiAccessEvents.periodDays}d)</span>
+              <span>{controls.cards.piiAccessEvents.count}</span>
+            </div>
+          ) : null}
+          {controls.cards.reconciliation ? (
+            <>
+              <div className="row"><span className="k">Unmatched reconciliation items</span><span>{controls.cards.reconciliation.unmatched}</span></div>
+              <div className="row"><span className="k">High-value exceptions</span><span>{controls.cards.reconciliation.highValueExceptions}</span></div>
+            </>
+          ) : null}
+          {controls.cards.suspiciousAlerts ? (
+            <div className="row"><span className="k">Suspicious-action alerts (open)</span><span>{controls.cards.suspiciousAlerts.open}</span></div>
+          ) : null}
+          {controls.cards.suspenseBalanceMinor !== undefined ? (
+            <div className="row"><span className="k">Suspense balance</span><span>{naira(controls.cards.suspenseBalanceMinor)}</span></div>
+          ) : null}
+          {controls.cards.failedProviderEvents ? (
+            <div className="row">
+              <span className="k">Failed provider events ({controls.cards.failedProviderEvents.periodDays}d)</span>
+              <span>{controls.cards.failedProviderEvents.count}</span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="card">
         <h2>Needs attention{overview ? ` (${overview.total})` : ""}</h2>

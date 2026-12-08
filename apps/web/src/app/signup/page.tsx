@@ -178,7 +178,7 @@ export default function SignupPage() {
     return (
       <main className="shell">
         <div className="brand">
-          <h1>Rivet</h1>
+          <h1>Groundline</h1>
           <span>mobilisation, connected</span>
         </div>
 
@@ -222,7 +222,7 @@ export default function SignupPage() {
   return (
     <main className="shell">
       <div className="brand">
-        <h1>Rivet</h1>
+        <h1>Groundline</h1>
         <span>mobilisation, connected</span>
       </div>
 

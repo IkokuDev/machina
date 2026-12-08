@@ -3,11 +3,22 @@ import { z } from "zod";
 import { forbidden } from "@abuja/shared";
 import { jsonSafe } from "../../lib/json.js";
 import { parseOrThrow } from "../../lib/http.js";
-import { complianceWorkstation, configWorkstation, exceptionQueue, financeWorkstation, overview } from "./service.js";
+import {
+  adminControlsSummary,
+  complianceWorkstation,
+  configWorkstation,
+  exceptionQueue,
+  financeWorkstation,
+  overview,
+} from "./service.js";
 
 const queueQuerySchema = z.object({
   kind: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+
+const summaryQuerySchema = z.object({
+  periodDays: z.coerce.number().int().min(1).max(365).default(7),
 });
 
 /**
@@ -64,6 +75,19 @@ export async function adminRoutes(app: FastifyInstance) {
     { preHandler: [app.requirePermission("config:read"), platformStaffOnly] },
     async (_request, reply) => {
       return reply.send(jsonSafe(await configWorkstation(app)));
+    },
+  );
+
+  /**
+   * Admin-controls summary cards. Permission-scoped per card inside the service,
+   * so a caller only receives figures they are entitled to act on.
+   */
+  app.get(
+    "/v1/admin/admin-controls",
+    { preHandler: [app.requirePermission("report:read"), platformStaffOnly] },
+    async (request, reply) => {
+      const query = parseOrThrow(summaryQuerySchema, request.query ?? {});
+      return reply.send(jsonSafe(await adminControlsSummary(app, request.auth!.permissions, query)));
     },
   );
 }

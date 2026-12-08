@@ -5,6 +5,7 @@ import { getPaymentProvider } from "../../integrations/payments/index.js";
 import { env } from "../../env.js";
 import type { AuthContext } from "../../plugins/auth.js";
 import { postLedger, ledgerBalanceMinor } from "../../lib/ledger.js";
+import { safePostLedger, payableAccountForPayee } from "../ledger/service.js";
 import { invoiceNumber } from "../../lib/reference.js";
 import { payoutReleaseState, type PayoutReleaseState } from "../../lib/payout-policy.js";
 import { reconciliationFindings } from "../reporting/service.js";
@@ -187,6 +188,38 @@ export async function applyPaymentSuccess(
 
   await issueInvoice(app, booking.id);
   await createPayoutsForBooking(app, booking.id);
+
+  // Internal ledger (additive, idempotent): record the economic meaning of the
+  // confirmed customer payment and the platform fee. Never a second source of
+  // truth for booking state.
+  await safePostLedger(app, {
+    transactionType: "PAYMENT_CONFIRMED",
+    description: `Customer payment confirmed for ${booking.reference}`,
+    source: "PAYMENT_PROVIDER",
+    idempotencyKey: `payment-confirmed:${intent.id}`,
+    externalReference: intent.providerRef ?? intent.reference,
+    bookingId: booking.id,
+    currencyCode: booking.currencyCode,
+    legs: [
+      { accountCode: "1100", direction: "DEBIT", amountMinor: booking.customerTotalMinor, entryType: "PAYMENT_CONFIRMED", paymentId: intent.id },
+      { accountCode: "1000", direction: "CREDIT", amountMinor: booking.customerTotalMinor, entryType: "PAYMENT_CONFIRMED", paymentId: intent.id },
+    ],
+  });
+  const platformFeeMinor = booking.customerTotalMinor - booking.subtotalMinor;
+  if (platformFeeMinor > 0n) {
+    await safePostLedger(app, {
+      transactionType: "GROUNDLINE_FEE",
+      description: `Groundline platform fee for ${booking.reference}`,
+      source: "SYSTEM",
+      idempotencyKey: `groundline-fee:${intent.id}`,
+      bookingId: booking.id,
+      currencyCode: booking.currencyCode,
+      legs: [
+        { accountCode: "1000", direction: "DEBIT", amountMinor: platformFeeMinor, entryType: "GROUNDLINE_FEE" },
+        { accountCode: "4000", direction: "CREDIT", amountMinor: platformFeeMinor, entryType: "GROUNDLINE_FEE" },
+      ],
+    });
+  }
 
   await app.audit.record({
     action: "payment.captured",
@@ -381,6 +414,29 @@ export async function releasePayout(app: FastifyInstance, auth: AuthContext, pay
     },
   ]);
 
+  // Internal ledger: settle the payable out of settlement clearing (idempotent).
+  await safePostLedger(app, {
+    transactionType: "PAYOUT_COMPLETED",
+    description: `Payout released to ${payout.payeeType}`,
+    source: "SYSTEM",
+    idempotencyKey: `payout-completed:${payout.id}`,
+    bookingId: payout.bookingId,
+    actorUserId: auth.userId,
+    currencyCode: payout.currencyCode,
+    legs: [
+      {
+        accountCode: payableAccountForPayee(payout.payeeType),
+        direction: "DEBIT",
+        amountMinor: payout.amountMinor,
+        entryType: "PAYOUT_COMPLETED",
+        payoutId: payout.id,
+        ownerType: payout.payeeType,
+        ownerId: payout.payeeRefId,
+      },
+      { accountCode: "1100", direction: "CREDIT", amountMinor: payout.amountMinor, entryType: "PAYOUT_COMPLETED", payoutId: payout.id },
+    ],
+  });
+
   await app.audit.record({
     actorUserId: auth.userId,
     action: "payout.released",
@@ -538,6 +594,21 @@ export async function processRefund(app: FastifyInstance, auth: AuthContext, ref
       metadata: { refundId: refund.id },
     },
   ]);
+
+  // Internal ledger: settle the refund liability out of settlement clearing.
+  await safePostLedger(app, {
+    transactionType: "REFUND_COMPLETED",
+    description: `Refund processed for ${booking.reference}`,
+    source: "SYSTEM",
+    idempotencyKey: `refund-completed:${refund.id}`,
+    bookingId: booking.id,
+    actorUserId: auth.userId,
+    currencyCode: refund.currencyCode,
+    legs: [
+      { accountCode: "2100", direction: "DEBIT", amountMinor: refund.amountMinor, entryType: "REFUND_COMPLETED", refundId: refund.id },
+      { accountCode: "1100", direction: "CREDIT", amountMinor: refund.amountMinor, entryType: "REFUND_COMPLETED", refundId: refund.id },
+    ],
+  });
 
   if (intent && intent.status === "HELD") {
     await app.prisma.paymentIntent.update({ where: { id: intent.id }, data: { status: "REFUNDED" } });

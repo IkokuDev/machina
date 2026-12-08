@@ -3,9 +3,9 @@ import "./globals.css";
 import PresentationModeBanner from "@/components/PresentationModeBanner";
 
 export const metadata: Metadata = {
-  title: "Rivet — Heavy machinery mobilisation, connected.",
+  title: "Groundline — Heavy machinery mobilisation, connected.",
   description:
-    "Rivet connects customers, machines, operators, inspection, delivery, and payment in one coordinated mobilisation platform.",
+    "Groundline connects customers, machines, operators, inspection, delivery, and payment in one coordinated mobilisation platform.",
 };
 
 export const viewport: Viewport = {

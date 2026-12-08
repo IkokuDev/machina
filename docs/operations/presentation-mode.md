@@ -55,7 +55,7 @@ NEXT_PUBLIC_APP_MODE=presentation
 | KYC / document uploads | Real file inputs are replaced by a "Demo — uploads disabled" panel. Uploaded bytes are never decoded or stored; a metadata-only record is produced if a record is created. |
 | Payments | The mock provider is forced (even if `PAYMENTS_PROVIDER=paystack`). The checkout page reads "Demo payment — no money will be charged." No card is charged and no payout is released. |
 | Notifications | The console provider is forced. Messages are logged, never sent. |
-| UI | A persistent banner: *"Rivet Presentation Mode — Demo data only. AWS/S3, live KYC uploads, external messaging, and live payments are disabled."* Demo personas and a "Demo dashboard" link appear; upload and payment screens carry demo-only notices. |
+| UI | A persistent banner: *"Groundline Presentation Mode — Demo data only. AWS/S3, live KYC uploads, external messaging, and live payments are disabled."* Demo personas and a "Demo dashboard" link appear; upload and payment screens carry demo-only notices. |
 
 ## Synthetic demo data
 

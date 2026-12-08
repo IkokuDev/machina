@@ -918,12 +918,24 @@ model AuditEvent {
   id             String              @id @default(cuid())
   actorUserId    String?
   organisationId String?
+  actorRole      String?
   action         String // e.g. "machine.published"
   entityType     String // e.g. "Machine"
   entityId       String
+  /// Admin-controls hardening: parallel `resourceType`/`resourceId` names and
+  /// the outcome/source/correlation columns. Nullable/defaulted so every
+  /// pre-existing row stays valid. `entityType`/`entityId` are kept as the
+  /// canonical pair and mirrored into `resourceType`/`resourceId`.
+  resourceType   String?
+  resourceId     String?
+  outcome        AuditOutcome        @default(SUCCESS)
+  source         AuditSource         @default(API)
   beforeJson     Json?
   afterJson      Json?
+  metadataJson   Json?
   reason         String?
+  providerReference String?
+  correlationId  String?
   sourceChannel  AuditSourceChannel  @default(API)
   requestId      String?
   ip             String?
@@ -931,8 +943,12 @@ model AuditEvent {
   createdAt      DateTime            @default(now())
 
   @@index([entityType, entityId])
+  @@index([resourceType, resourceId])
   @@index([actorUserId, createdAt])
   @@index([action, createdAt])
+  @@index([outcome, createdAt])
+  @@index([correlationId])
+  @@index([providerReference])
   @@index([createdAt])
   @@map("audit_event")
 }
@@ -2044,4 +2060,297 @@ enum FlagScopeType {
   ORGANISATION
   CITY
   CORRIDOR
+}
+
+// ===========================================================================
+// Admin controls: maker-checker, audit, ledger, reconciliation, alerts
+// ===========================================================================
+// Additive only. Nothing here changes an existing table's meaning; the new
+// columns on `audit_event` are nullable/defaulted so old rows stay valid.
+//
+// Disclaimer: the internal financial ledger and the approval workflow records
+// below are operational records. They do NOT constitute a regulated escrow,
+// a safeguarded client-money account, or a bank settlement account.
+
+/// Generic maker-checker approval request. One row per proposed sensitive
+/// action; the irreversible side effect executes only after a *different*
+/// authorised user approves it.
+model ApprovalRequest {
+  id                  String         @id @default(cuid())
+  actionType          String // key into the shared APPROVAL_ACTIONS registry
+  resourceType        String
+  resourceId          String
+  status              ApprovalStatus @default(PENDING)
+  risk                String         @default("medium")
+  requestedById       String?
+  decidedById         String?
+  reason              String?
+  decisionReason      String?
+  requestSnapshotJson Json?
+  beforeSnapshotJson  Json?
+  afterSnapshotJson   Json?
+  providerReference   String?
+  idempotencyKey      String?        @unique
+  correlationId       String?
+  requestedAt         DateTime       @default(now())
+  decidedAt           DateTime?
+  expiresAt           DateTime?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  events ApprovalEvent[]
+
+  @@index([status, requestedAt])
+  @@index([resourceType, resourceId])
+  @@index([requestedById, createdAt])
+  @@index([actionType, status])
+  @@map("approval_request")
+}
+
+/// Append-only decision/execution history for an approval request.
+model ApprovalEvent {
+  id                String   @id @default(cuid())
+  approvalId        String
+  eventType         String // INITIATED | APPROVED | REJECTED | CANCELLED | EXPIRED | EXECUTED | EXECUTION_FAILED
+  actorUserId       String?
+  actorRole         String?
+  reason            String?
+  providerReference String?
+  detailJson        Json?
+  occurredAt        DateTime @default(now())
+  createdAt         DateTime @default(now())
+
+  approval ApprovalRequest @relation(fields: [approvalId], references: [id], onDelete: Cascade)
+
+  @@index([approvalId, occurredAt])
+  @@map("approval_event")
+}
+
+/// A ledger account. Owners (supplier/operator/etc.) are modelled as payable
+/// accounts plus an owner reference on entries, not one account per party.
+model LedgerAccount {
+  id           String               @id @default(cuid())
+  code         String               @unique
+  name         String
+  category     LedgerAccountCategory
+  currencyCode String               @default("NGN")
+  ownerType    String?
+  ownerId      String?
+  active       Boolean              @default(true)
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  entries LedgerEntry[]
+
+  @@index([category])
+  @@map("ledger_account")
+}
+
+/// A balanced, idempotent journal transaction (header).
+model LedgerTransaction {
+  id                    String                  @id @default(cuid())
+  transactionType       String
+  status                LedgerTransactionStatus @default(POSTED)
+  description           String
+  source                String                  @default("SYSTEM")
+  idempotencyKey        String?                 @unique
+  externalReference     String?
+  bookingId             String?
+  reversesTransactionId String?
+  actorUserId           String?
+  occurredAt            DateTime                @default(now())
+  postedAt              DateTime?
+  createdAt             DateTime                @default(now())
+
+  entries LedgerEntry[]
+
+  @@index([transactionType, occurredAt])
+  @@index([bookingId])
+  @@index([status])
+  @@index([externalReference])
+  @@map("ledger_transaction")
+}
+
+/// A single (append-only) leg of a ledger transaction.
+model LedgerEntry {
+  id                String          @id @default(cuid())
+  transactionId     String
+  accountCode       String
+  direction         LedgerDirection
+  amountMinor       BigInt
+  currencyCode      String
+  entryType         String
+  bookingId         String?
+  paymentId         String?
+  payoutId          String?
+  refundId          String?
+  externalReference String?
+  correlationId     String?
+  ownerType         String?
+  ownerId           String?
+  occurredAt        DateTime        @default(now())
+  metadataJson      Json?
+  createdAt         DateTime        @default(now())
+
+  transaction LedgerTransaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  account     LedgerAccount     @relation(fields: [accountCode], references: [code])
+
+  @@index([accountCode, occurredAt])
+  @@index([transactionId])
+  @@index([bookingId])
+  @@map("ledger_entry")
+}
+
+/// A record of an external or internal statement line to be reconciled.
+model ReconciliationItem {
+  id                   String                      @id @default(cuid())
+  sourceType           ReconciliationSourceType
+  externalReference    String?
+  internalReference    String?
+  bookingId            String?
+  paymentId            String?
+  payoutId             String?
+  refundId             String?
+  amountMinor          BigInt?
+  currencyCode         String?
+  transactionDate      DateTime?
+  status               ReconciliationStatus        @default(UNMATCHED)
+  exceptionType        ReconciliationExceptionType?
+  ageingBucket         String?
+  assignedToUserId     String?
+  resolutionReason     String?
+  resolvedById         String?
+  resolvedAt           DateTime?
+  ledgerTransactionId  String?
+  importBatch          String?
+  synthetic            Boolean                     @default(false)
+  rawMetadataJson      Json?
+  createdAt            DateTime                    @default(now())
+  updatedAt            DateTime                    @updatedAt
+
+  events ReconciliationItemEvent[]
+
+  @@index([status, transactionDate])
+  @@index([assignedToUserId, status])
+  @@index([sourceType, status])
+  @@index([externalReference])
+  @@index([bookingId])
+  @@map("reconciliation_item")
+}
+
+/// Append-only history for a reconciliation item so a resolved item never
+/// silently disappears.
+model ReconciliationItemEvent {
+  id          String   @id @default(cuid())
+  itemId      String
+  eventType   String // IMPORTED | ASSIGNED | MATCHED | UNMATCHED | RESOLVED | WAIVED | NOTE
+  fromStatus  String?
+  toStatus    String?
+  actorUserId String?
+  reason      String?
+  detailJson  Json?
+  occurredAt  DateTime @default(now())
+
+  item ReconciliationItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([itemId, occurredAt])
+  @@map("reconciliation_item_event")
+}
+
+/// A deterministic suspicious-action alert raised from the audit stream.
+model SuspiciousActionAlert {
+  id               String    @id @default(cuid())
+  rule             String
+  severity         String    @default("warning")
+  actorUserId      String?
+  message          String
+  count            Int       @default(1)
+  windowMinutes    Int       @default(30)
+  status           String    @default("OPEN") // OPEN | ACKNOWLEDGED | RESOLVED
+  resolvedById     String?
+  resolvedAt       DateTime?
+  resolutionReason String?
+  detailJson       Json?
+  detectedAt       DateTime  @default(now())
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([status, detectedAt])
+  @@index([rule, status])
+  @@map("suspicious_action_alert")
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  EXPIRED
+}
+
+enum LedgerTransactionStatus {
+  PENDING
+  POSTED
+  REVERSED
+  VOIDED
+}
+
+enum LedgerAccountCategory {
+  CUSTOMER_FUNDS_RECORDED
+  SUPPLIER_PAYABLE
+  OPERATOR_PAYABLE
+  LOWBED_PAYABLE
+  TECHNICIAN_PAYABLE
+  GROUNDLINE_REVENUE
+  PAYMENT_PROVIDER_FEES
+  REFUND_LIABILITY
+  CHARGEBACK_RESERVE
+  TAX_LIABILITY
+  RECONCILIATION_SUSPENSE
+  EXTERNAL_SETTLEMENT_CLEARING
+}
+
+enum ReconciliationSourceType {
+  INTERNAL_LEDGER
+  PAYMENT_PROVIDER
+  BANK_STATEMENT
+  PAYOUT_PROVIDER
+  REFUND_PROVIDER
+  TAX_RECORD
+}
+
+enum ReconciliationStatus {
+  UNMATCHED
+  MATCHED
+  PARTIAL
+  EXCEPTION
+  RESOLVED
+  WAIVED
+}
+
+enum ReconciliationExceptionType {
+  AMOUNT_MISMATCH
+  MISSING_INTERNAL
+  MISSING_EXTERNAL
+  DUPLICATE
+  CURRENCY_MISMATCH
+  AMBIGUOUS_MATCH
+  AGEING
+  MANUAL_REVIEW
+}
+
+enum AuditOutcome {
+  SUCCESS
+  FAILURE
+  DENIED
+  PENDING
+}
+
+/// Where a sensitive event entered the platform, for the audit console.
+enum AuditSource {
+  ADMIN_UI
+  API
+  JOB
+  WEBHOOK
+  SYSTEM
 }
