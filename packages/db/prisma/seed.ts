@@ -502,7 +502,7 @@ async function seedOrganisationsAndUsers() {
   await seedMachines(supplierProfile.id, city.id, adminUser.id);
   await seedOperatorsLowbedsAndTechnicians(supplierProfile.id, city.id, adminUser.id);
 
-  return { adminUser, platformOrg, contractorOrg, supplierOrg, supplierProfile };
+  return { adminUser, platformOrg, contractorOrg, supplierOrg, supplierProfile, customerUser, supplierUser };
 }
 
 async function ensureRoleAssignment(userId: string, organisationId: string | null, role: "SUPER_ADMIN" | "FINANCE_ADMIN" | "COMPANY_ADMIN" | "CUSTOMER" | "MACHINE_OWNER" | "OPERATOR" | "LOWBED_PROVIDER" | "PDI_TECHNICIAN") {
@@ -853,6 +853,636 @@ async function seedDemoPersonas(cityId: string) {
   });
 }
 
+/**
+ * Mining operating vertical fixtures (synthetic).
+ *
+ * Extends the platform's existing customer / supplier / operator / lowbed / PDI /
+ * booking entities with a mining project, a mine site, structured site
+ * requirements, mining-eligible machines, mining-capable operators, a shift
+ * template, an active booking with shift / production / downtime records, a
+ * compliance blocker, a maintenance event, an open change order and a completed
+ * operation. Every record is clearly labelled synthetic and created by id /
+ * natural key so the seed stays idempotent.
+ */
+async function seedMining(input: {
+  cityId: string;
+  adminUserId: string;
+  customerOrgId: string;
+  customerUserId: string;
+  supplierProfileId: string;
+}) {
+  const { cityId, adminUserId, customerOrgId, customerUserId, supplierProfileId } = input;
+  const now = Date.now();
+  const day = 86_400_000;
+
+  const excavatorCat = await prisma.machineCategory.findUniqueOrThrow({ where: { code: "EXCAVATOR" } });
+  const excavatorClass = await prisma.machineClass.findFirstOrThrow({ where: { categoryId: excavatorCat.id, code: "20T" } });
+
+  // --- Mining equipment categories & classes --------------------------------
+  const adtCat = await prisma.machineCategory.upsert({
+    where: { code: "ARTICULATED_DUMP_TRUCK" },
+    update: { name: "Articulated Dump Truck", sortOrder: 20 },
+    create: { code: "ARTICULATED_DUMP_TRUCK", name: "Articulated Dump Truck", sortOrder: 20 },
+  });
+  const drillCat = await prisma.machineCategory.upsert({
+    where: { code: "DRILL_RIG" },
+    update: { name: "Drill Rig", sortOrder: 21 },
+    create: { code: "DRILL_RIG", name: "Drill Rig", sortOrder: 21 },
+  });
+  const adtClass = await prisma.machineClass.upsert({
+    where: { categoryId_code: { categoryId: adtCat.id, code: "40T" } },
+    update: { name: "40-ton payload", tonnageMin: 36, tonnageMax: 44 },
+    create: { categoryId: adtCat.id, code: "40T", name: "40-ton payload", tonnageMin: 36, tonnageMax: 44 },
+  });
+  const drillClass = await prisma.machineClass.upsert({
+    where: { categoryId_code: { categoryId: drillCat.id, code: "STD" } },
+    update: { name: "Standard production drill" },
+    create: { categoryId: drillCat.id, code: "STD", name: "Standard production drill" },
+  });
+
+  // Unit-aware capability definitions (never a bare "capacity").
+  const payloadSpec = await prisma.specDefinition.upsert({
+    where: { code: "PAYLOAD_CAPACITY_T" },
+    update: { name: "Payload capacity", unit: "t", dataType: "NUMBER", sortOrder: 10 },
+    create: { code: "PAYLOAD_CAPACITY_T", name: "Payload capacity", unit: "t", dataType: "NUMBER", sortOrder: 10 },
+  });
+  const powerSpec = await prisma.specDefinition.upsert({
+    where: { code: "ENGINE_POWER_KW" },
+    update: { name: "Engine power", unit: "kW", dataType: "NUMBER", sortOrder: 11 },
+    create: { code: "ENGINE_POWER_KW", name: "Engine power", unit: "kW", dataType: "NUMBER", sortOrder: 11 },
+  });
+
+  // --- Mining-eligible machines --------------------------------------------
+  // Reuse the demo excavator as mining-eligible (it already has an
+  // owner-mandated operator) rather than duplicating a construction listing.
+  await prisma.machine.updateMany({
+    where: { id: "machine_demo_cat320" },
+    data: {
+      availableForMining: true,
+      miningNotes: "Synthetic — suitable for open-pit loading; wet-season access subject to haul-road condition.",
+    },
+  });
+
+  const adt = await prisma.machine.upsert({
+    where: { id: "machine_mining_adt40" },
+    update: { status: "PUBLISHED", availableForMining: true },
+    create: {
+      id: "machine_mining_adt40",
+      supplierProfileId,
+      categoryId: adtCat.id,
+      classId: adtClass.id,
+      title: "40-ton Articulated Dump Truck (Synthetic)",
+      description: "Six-wheel-drive ADT for wet and dry-season haulage on mine sites.",
+      year: 2022,
+      serialNumber: "ADT40-DEMO-001",
+      status: "PUBLISHED",
+      operatorLockRule: "NONE",
+      minRentalDays: 7,
+      primaryCityId: cityId,
+      availableForConstruction: false,
+      availableForMining: true,
+      miningNotes: "Synthetic — best suited to sealed or well-graded haul roads.",
+      publishedAt: new Date(),
+    },
+  });
+  await prisma.machineRateCard.upsert({
+    where: { id: "rate_mining_adt40" },
+    update: {},
+    create: {
+      id: "rate_mining_adt40",
+      machineId: adt.id,
+      currencyCode: "NGN",
+      dailyRateMinor: 52000000n, // ₦520,000
+      weeklyRateMinor: 320000000n,
+      minRentalDays: 7,
+      effectiveFrom: new Date(),
+      createdById: adminUserId,
+    },
+  });
+  for (const [specId, value] of [
+    [payloadSpec.id, 40],
+    [powerSpec.id, 380],
+  ] as const) {
+    await prisma.machineSpecValue.upsert({
+      where: { machineId_specDefinitionId: { machineId: adt.id, specDefinitionId: specId } },
+      update: { valueNumber: value },
+      create: { machineId: adt.id, specDefinitionId: specId, valueNumber: value },
+    });
+  }
+
+  const drill = await prisma.machine.upsert({
+    where: { id: "machine_mining_drill" },
+    update: { status: "PUBLISHED" },
+    create: {
+      id: "machine_mining_drill",
+      supplierProfileId,
+      categoryId: drillCat.id,
+      classId: drillClass.id,
+      title: "Production Blast-hole Drill Rig (Synthetic)",
+      description: "Crawler-mounted production drill for open-pit blast-hole patterns.",
+      year: 2021,
+      status: "PUBLISHED",
+      operatorLockRule: "NONE",
+      minRentalDays: 14,
+      primaryCityId: cityId,
+      availableForConstruction: false,
+      availableForMining: true,
+      miningNotes: "Synthetic — open-pit benches only; needs drill-operator certification.",
+      publishedAt: new Date(),
+    },
+  });
+  await prisma.machineRateCard.upsert({
+    where: { id: "rate_mining_drill" },
+    update: {},
+    create: {
+      id: "rate_mining_drill",
+      machineId: drill.id,
+      currencyCode: "NGN",
+      dailyRateMinor: 78000000n, // ₦780,000
+      weeklyRateMinor: 480000000n,
+      minRentalDays: 14,
+      effectiveFrom: new Date(),
+      createdById: adminUserId,
+    },
+  });
+
+  // --- Mining-capable operators --------------------------------------------
+  const haulOperator = await prisma.operatorProfile.upsert({
+    where: { id: "operator_mining_haul01" },
+    update: { status: "VERIFIED", isPublic: true, primaryCityId: cityId },
+    create: {
+      id: "operator_mining_haul01",
+      fullName: "Demo Mining Operator — Haulage (Synthetic)",
+      phoneE164: "+2348000000030",
+      status: "VERIFIED",
+      isPublic: true,
+      headline: "Articulated dump truck operator · open-pit haulage",
+      summary: "Synthetic profile — nine years of open-pit haulage on granite and limestone operations.",
+      yearsExperience: 9,
+      miningExperienceYears: 7,
+      remoteSiteAvailable: true,
+      miningSiteTypes: ["OPEN_PIT", "QUARRY"],
+      languages: ["English", "Hausa"],
+      availabilityStatus: "AVAILABLE",
+      primaryCityId: cityId,
+      verifiedAt: new Date(),
+    },
+  });
+  await prisma.operatorMachineClass.upsert({
+    where: { operatorProfileId_classId: { operatorProfileId: haulOperator.id, classId: adtClass.id } },
+    update: {},
+    create: { operatorProfileId: haulOperator.id, classId: adtClass.id },
+  });
+  await prisma.operatorRate.upsert({
+    where: { id: "rate_operator_mining_haul01" },
+    update: {},
+    create: {
+      id: "rate_operator_mining_haul01",
+      operatorProfileId: haulOperator.id,
+      currencyCode: "NGN",
+      dailyRateMinor: 4200000n, // ₦42,000/day
+      effectiveFrom: new Date(),
+      createdById: adminUserId,
+    },
+  });
+  await prisma.operatorMiningExperience.upsert({
+    where: { id: "opexp_haul01" },
+    update: {},
+    create: {
+      id: "opexp_haul01",
+      operatorProfileId: haulOperator.id,
+      siteType: "OPEN_PIT",
+      role: "Haul truck operator",
+      machineClasses: ["ARTICULATED_DUMP_TRUCK"],
+      startedAt: new Date("2017-01-01"),
+      verified: true,
+    },
+  });
+
+  const loadOperator = await prisma.operatorProfile.upsert({
+    where: { id: "operator_mining_load01" },
+    update: { status: "VERIFIED", isPublic: true, primaryCityId: cityId },
+    create: {
+      id: "operator_mining_load01",
+      fullName: "Demo Mining Operator — Loading (Synthetic)",
+      phoneE164: "+2348000000032",
+      status: "VERIFIED",
+      isPublic: true,
+      headline: "Excavator operator · mine loading & earthworks",
+      summary: "Synthetic profile — eleven years loading ore and overburden on quarry benches.",
+      yearsExperience: 11,
+      miningExperienceYears: 6,
+      remoteSiteAvailable: true,
+      miningSiteTypes: ["QUARRY", "OPEN_PIT"],
+      languages: ["English"],
+      availabilityStatus: "AVAILABLE",
+      primaryCityId: cityId,
+      verifiedAt: new Date(),
+    },
+  });
+  await prisma.operatorMachineClass.upsert({
+    where: { operatorProfileId_classId: { operatorProfileId: loadOperator.id, classId: excavatorClass.id } },
+    update: {},
+    create: { operatorProfileId: loadOperator.id, classId: excavatorClass.id },
+  });
+  await prisma.operatorMiningExperience.upsert({
+    where: { id: "opexp_load01" },
+    update: {},
+    create: {
+      id: "opexp_load01",
+      operatorProfileId: loadOperator.id,
+      siteType: "QUARRY",
+      role: "Loading unit operator",
+      machineClasses: ["EXCAVATOR"],
+      startedAt: new Date("2015-06-01"),
+      verified: true,
+    },
+  });
+
+  // --- Mining project & site -----------------------------------------------
+  const project = await prisma.miningProject.upsert({
+    where: { id: "mining_project_demo" },
+    update: { status: "ACTIVE" },
+    create: {
+      id: "mining_project_demo",
+      reference: "MP-DEMO01",
+      name: "Demo Granite Quarry Expansion (Synthetic)",
+      customerOrgId,
+      status: "ACTIVE",
+      currencyCode: "NGN",
+      startDate: new Date(now - 5 * day),
+      expectedEndDate: new Date(now + 85 * day),
+      cityId,
+      procApprovalRequired: true,
+      primaryContactName: "Demo Project Manager",
+      primaryContactPhone: CONTRACTOR_PHONE,
+      operationalContactName: "Demo Operations Coordinator",
+      operationalContactPhone: "+2348000000033",
+      notes: "Synthetic demonstration project — not a real customer engagement.",
+      constraints: "Blasting windows 12:00–14:00 only; no haulage on wet haul roads.",
+      createdById: customerUserId,
+    },
+  });
+
+  const site = await prisma.mineSite.upsert({
+    where: { id: "mine_site_demo" },
+    update: {},
+    create: {
+      id: "mine_site_demo",
+      projectId: project.id,
+      organisationId: customerOrgId,
+      name: "Demo Quarry Site (Synthetic)",
+      addressLine: "Off Kuje Road, Federal Capital Territory",
+      cityId,
+      region: "FCT",
+      countryCode: "NG",
+      latitude: 8.8833,
+      longitude: 7.2333,
+      accessInstructions: "Report to the gatehouse; escort required beyond the weighbridge.",
+      restrictedAccess: true,
+      operatingHours: "06:00–18:00, Mon–Sat",
+      shiftWindows: "Day 06:00–18:00; Night 18:00–06:00",
+      emergencyContactName: "Demo Site Safety Officer",
+      emergencyContactPhone: "+2348000000031",
+      inductionRequired: true,
+      ppeRequirements: ["Hard hat", "Hi-vis vest", "Steel-toe boots", "Safety glasses"],
+      medicalRequirements: "Site medical fitness certificate",
+      permitRequirements: "Valid blast-hole drilling permit for drill rigs",
+      accommodationNotes: "Site camp accommodation available on request",
+      transportNotes: "4x4 crew transport from Abuja recommended",
+      connectivityNotes: "Patchy mobile coverage; record capture should tolerate intermittent sync",
+      ownership: "CUSTOMER_OWNED",
+      createdById: customerUserId,
+    },
+  });
+
+  // --- Structured site requirements (incl. deliberate compliance blockers) --
+  const requirements: Array<{
+    id: string;
+    requirementType: "INDUCTION" | "PPE" | "MEDICAL_FITNESS" | "EQUIPMENT_PERMIT" | "SAFETY_CERTIFICATE";
+    title: string;
+    status: "PENDING" | "VERIFIED" | "EXPIRED" | "REJECTED";
+    isMandatory: boolean;
+    expiresAt?: Date;
+  }> = [
+    { id: "req_demo_induction", requirementType: "INDUCTION", title: "Site induction (Synthetic)", status: "PENDING", isMandatory: true },
+    { id: "req_demo_ppe", requirementType: "PPE", title: "PPE compliance (Synthetic)", status: "VERIFIED", isMandatory: true },
+    { id: "req_demo_medical", requirementType: "MEDICAL_FITNESS", title: "Medical fitness (Synthetic)", status: "EXPIRED", isMandatory: true, expiresAt: new Date(now - 10 * day) },
+    { id: "req_demo_permit", requirementType: "EQUIPMENT_PERMIT", title: "Drill rig blast-hole permit (Synthetic)", status: "PENDING", isMandatory: false },
+  ];
+  for (const r of requirements) {
+    await prisma.mineSiteRequirement.upsert({
+      where: { id: r.id },
+      update: { status: r.status, isMandatory: r.isMandatory, expiresAt: r.expiresAt ?? null },
+      create: {
+        id: r.id,
+        mineSiteId: site.id,
+        requirementType: r.requirementType,
+        scope: "SITE",
+        title: r.title,
+        isMandatory: r.isMandatory,
+        status: r.status,
+        expiresAt: r.expiresAt ?? null,
+      },
+    });
+  }
+
+  // --- Shift templates ------------------------------------------------------
+  await prisma.miningShiftTemplate.upsert({
+    where: { id: "shift_tpl_day" },
+    update: {},
+    create: {
+      id: "shift_tpl_day",
+      projectId: project.id,
+      organisationId: customerOrgId,
+      name: "Day shift",
+      startTime: "06:00",
+      endTime: "18:00",
+      breakMinutes: 60,
+      isNight: false,
+      overtimeAfterHours: 10,
+      shiftPremiumPct: 0,
+      maxScheduledHours: 12,
+    },
+  });
+  await prisma.miningShiftTemplate.upsert({
+    where: { id: "shift_tpl_night" },
+    update: {},
+    create: {
+      id: "shift_tpl_night",
+      projectId: project.id,
+      organisationId: customerOrgId,
+      name: "Night shift",
+      startTime: "18:00",
+      endTime: "06:00",
+      breakMinutes: 45,
+      isNight: true,
+      overtimeAfterHours: 9,
+      shiftPremiumPct: 15,
+      maxScheduledHours: 12,
+    },
+  });
+
+  // Live demo operations (an active booking with shift / production / downtime
+  // records, an open change order and a completed operation) are opt-in, exactly
+  // like the demo personas. A routine seed — and the end-to-end test fixture —
+  // must not pre-create a non-terminal booking: that would hold the shared demo
+  // lowbed / technician and consume the pilot's concurrent-booking cap, blocking
+  // real construction bookings.
+  if (process.env.SEED_DEMO_PERSONAS !== "true") {
+    console.log("[seed] mining vertical seeded (reference data; demo operations opt-in via SEED_DEMO_PERSONAS=true).");
+    return;
+  }
+
+  // --- Active mining booking + operational records --------------------------
+  const activeBooking = await prisma.booking.upsert({
+    where: { id: "booking_mining_demo_active" },
+    update: { status: "DELIVERED" },
+    create: {
+      id: "booking_mining_demo_active",
+      reference: "ABJ-MIN001",
+      customerUserId,
+      customerOrgId,
+      cityId,
+      vertical: "MINING",
+      miningProjectId: project.id,
+      mineSiteId: site.id,
+      machineId: adt.id,
+      operatorSource: "PLATFORM",
+      operatorProfileId: haulOperator.id,
+      lowbedVehicleId: "lowbed_demo_01",
+      technicianProfileId: "technician_demo_01",
+      startAt: new Date(now - 2 * day),
+      endAt: new Date(now + 28 * day),
+      rentalDays: 30,
+      fuelMode: "DRY",
+      status: "DELIVERED",
+      pdiRequired: true,
+      currencyCode: "NGN",
+      pricingSnapshotJson: {
+        vertical: "MINING",
+        pricingBasis: "PER_SHIFT",
+        lines: [
+          { code: "MINING_EQUIPMENT_HIRE", label: "Equipment hire", quantity: 30, unitAmountMinor: "26000000", amountMinor: "780000000" },
+          { code: "MINING_OPERATOR", label: "Operator / crew", quantity: 30, unitAmountMinor: "4200000", amountMinor: "126000000" },
+          { code: "MINING_MOBILISATION", label: "Lowbed & mobilisation", quantity: 1, unitAmountMinor: "60000000", amountMinor: "60000000" },
+        ],
+      },
+      subtotalMinor: 966000000n,
+      customerTotalMinor: 1004640000n,
+      depositMinor: 234000000n,
+      platformFeeMinor: 62660000n,
+      supplierPayoutMinor: 725400000n,
+      cancellationPolicyJson: { freeCancellationHours: 48, cancellationFeePct: 20 },
+    },
+  });
+  await prisma.miningBookingProfile.upsert({
+    where: { bookingId: activeBooking.id },
+    update: {},
+    create: {
+      bookingId: activeBooking.id,
+      pricingBasis: "PER_SHIFT",
+      shiftTemplateId: "shift_tpl_day",
+      shiftsPerDay: 2,
+      expectedHoursPerDay: 22,
+      standbyRateMinor: 1800000n,
+      overtimeRateMinorPerHour: 4000000n,
+      notes: "Synthetic mining booking for demonstration.",
+    },
+  });
+
+  await prisma.miningShiftLog.upsert({
+    where: { id: "shiftlog_demo_01" },
+    update: {},
+    create: {
+      id: "shiftlog_demo_01",
+      bookingId: activeBooking.id,
+      machineId: adt.id,
+      operatorProfileId: haulOperator.id,
+      shiftTemplateId: "shift_tpl_day",
+      shiftDate: new Date(now),
+      shiftName: "Day",
+      startAt: new Date(now),
+      endAt: new Date(now + 12 * 3_600_000),
+      breakMinutes: 60,
+      operatingHours: 10.5,
+      idleHours: 0.5,
+      standbyHours: 1,
+      meterStart: 1200,
+      meterEnd: 1210.5,
+      fuelIssuedLitres: 320,
+      fuelConsumedLitres: 300,
+      workArea: "Pit 2 — North face",
+      weatherCondition: "Dry",
+      safetyIncident: false,
+      breakdownFlag: false,
+      recordedById: customerUserId,
+    },
+  });
+  await prisma.miningProductionRecord.upsert({
+    where: { id: "prod_demo_01" },
+    update: {},
+    create: {
+      id: "prod_demo_01",
+      shiftLogId: "shiftlog_demo_01",
+      bookingId: activeBooking.id,
+      machineId: adt.id,
+      productionDate: new Date(now),
+      quantity: 1850.5,
+      unit: "TONNES",
+      workArea: "Pit 2 — North face",
+      notes: "Synthetic production record.",
+      recordedById: customerUserId,
+    },
+  });
+  await prisma.miningDowntimeRecord.upsert({
+    where: { id: "downtime_demo_01" },
+    update: {},
+    create: {
+      id: "downtime_demo_01",
+      bookingId: activeBooking.id,
+      machineId: adt.id,
+      type: "UNPLANNED",
+      status: "RESOLVED",
+      faultDescription: "Hydraulic hose failure on the hoist circuit (Synthetic).",
+      severity: "MEDIUM",
+      startedAt: new Date(now - 6 * 3_600_000),
+      endedAt: new Date(now - 3.5 * 3_600_000),
+      durationMinutes: 150,
+      reportedById: adminUserId,
+      acknowledgedById: adminUserId,
+      technicianProfileId: "technician_demo_01",
+      replacementDecided: false,
+      customerNotified: true,
+      resolutionNotes: "Hose replaced; machine returned to service.",
+    },
+  });
+  // Planned maintenance on the drill (no booking) — demonstrates maintenance-due.
+  await prisma.miningDowntimeRecord.upsert({
+    where: { id: "downtime_demo_maintenance" },
+    update: {},
+    create: {
+      id: "downtime_demo_maintenance",
+      bookingId: null,
+      machineId: drill.id,
+      type: "PLANNED",
+      status: "IN_PROGRESS",
+      faultDescription: "Scheduled 500-hour service (Synthetic).",
+      severity: "LOW",
+      startedAt: new Date(now - 2 * 3_600_000),
+      reportedById: adminUserId,
+      replacementDecided: false,
+      customerNotified: false,
+    },
+  });
+
+  const events: Array<{ id: string; type: "DISPATCH_CONFIRMED" | "ARRIVED_MINE_SITE" | "SITE_INDUCTION_COMPLETED" | "SHIFT_START" | "SHIFT_END"; status: "DONE" | "PENDING"; reason?: string }> = [
+    { id: "minevt_dispatch", type: "DISPATCH_CONFIRMED", status: "DONE", reason: "Mobilised from the Abuja yard." },
+    { id: "minevt_arrived", type: "ARRIVED_MINE_SITE", status: "DONE" },
+    { id: "minevt_induction", type: "SITE_INDUCTION_COMPLETED", status: "PENDING", reason: "Induction booking pending with the site safety officer." },
+    { id: "minevt_shiftstart", type: "SHIFT_START", status: "DONE" },
+    { id: "minevt_shiftend", type: "SHIFT_END", status: "DONE" },
+  ];
+  for (const e of events) {
+    await prisma.miningOperationalEvent.upsert({
+      where: { id: e.id },
+      update: { status: e.status },
+      create: {
+        id: e.id,
+        bookingId: activeBooking.id,
+        projectId: project.id,
+        mineSiteId: site.id,
+        type: e.type,
+        status: e.status,
+        actorUserId: adminUserId,
+        reason: e.reason ?? null,
+      },
+    });
+  }
+
+  // Open change order / extension request awaiting customer approval.
+  await prisma.miningChangeOrder.upsert({
+    where: { id: "co_demo_01" },
+    update: {},
+    create: {
+      id: "co_demo_01",
+      reference: "MCO-DEMO01",
+      bookingId: activeBooking.id,
+      projectId: project.id,
+      requestedById: customerUserId,
+      reason: "Extend the hire by 7 days and add a night shift.",
+      status: "AWAITING_CUSTOMER",
+      changeJson: { fields: ["endAt", "shiftsPerDay"], endAt: new Date(now + 35 * day) } as Prisma.InputJsonValue,
+      originalSnapshotJson: {
+        startAt: new Date(now - 2 * day),
+        endAt: new Date(now + 28 * day),
+        customerTotalMinor: "1004640000",
+      } as Prisma.InputJsonValue,
+      paymentImpactMinor: 234000000n,
+    },
+  });
+  await prisma.miningChangeOrderEvent.upsert({
+    where: { id: "coev_demo_01" },
+    update: {},
+    create: { id: "coev_demo_01", changeOrderId: "co_demo_01", actorUserId: customerUserId, action: "requested", note: "Extend the hire by 7 days and add a night shift." },
+  });
+
+  // --- Completed mining operation (for utilisation / finance reporting) ------
+  const completedBooking = await prisma.booking.upsert({
+    where: { id: "booking_mining_demo_completed" },
+    update: { status: "COMPLETED" },
+    create: {
+      id: "booking_mining_demo_completed",
+      reference: "ABJ-MIN002",
+      customerUserId,
+      customerOrgId,
+      cityId,
+      vertical: "MINING",
+      miningProjectId: project.id,
+      mineSiteId: site.id,
+      machineId: drill.id,
+      operatorSource: "PLATFORM",
+      operatorProfileId: loadOperator.id,
+      lowbedVehicleId: "lowbed_demo_01",
+      startAt: new Date(now - 40 * day),
+      endAt: new Date(now - 12 * day),
+      rentalDays: 28,
+      fuelMode: "DRY",
+      status: "COMPLETED",
+      pdiRequired: true,
+      currencyCode: "NGN",
+      pricingSnapshotJson: {
+        vertical: "MINING",
+        pricingBasis: "DAILY",
+        lines: [
+          { code: "MINING_EQUIPMENT_HIRE", label: "Equipment hire", quantity: 28, unitAmountMinor: "78000000", amountMinor: "2184000000" },
+          { code: "MINING_MOBILISATION", label: "Lowbed & mobilisation", quantity: 1, unitAmountMinor: "90000000", amountMinor: "90000000" },
+        ],
+      },
+      subtotalMinor: 2274000000n,
+      customerTotalMinor: 2364960000n,
+      depositMinor: 655200000n,
+      platformFeeMinor: 242882000n,
+      supplierPayoutMinor: 2031120000n,
+      completedAt: new Date(now - 12 * day),
+      cancellationPolicyJson: { freeCancellationHours: 48, cancellationFeePct: 20 },
+    },
+  });
+  await prisma.miningBookingProfile.upsert({
+    where: { bookingId: completedBooking.id },
+    update: {},
+    create: {
+      bookingId: completedBooking.id,
+      pricingBasis: "DAILY",
+      shiftsPerDay: 1,
+      expectedHoursPerDay: 11,
+      notes: "Synthetic completed mining booking.",
+    },
+  });
+
+  console.log("[seed] mining vertical seeded.");
+}
+
 async function main() {
   console.log("[seed] locations…");
   const city = await seedLocations();
@@ -860,7 +1490,7 @@ async function main() {
   await seedCatalogue();
 
   console.log("[seed] organisations & users…");
-  const { adminUser } = await seedOrganisationsAndUsers();
+  const { adminUser, contractorOrg, supplierProfile, customerUser } = await seedOrganisationsAndUsers();
 
   console.log("[seed] policies…");
   await seedPolicies(city.id, adminUser.id);
@@ -873,6 +1503,18 @@ async function main() {
 
   console.log("[seed] pilot controls…");
   await seedPilotConfig(adminUser.id);
+
+  // Mining operating vertical — clearly synthetic fixtures so the mining
+  // dashboards, order builder and operations boards always have demonstrable
+  // data. Idempotent (deterministic ids / natural keys).
+  console.log("[seed] mining vertical…");
+  await seedMining({
+    cityId: city.id,
+    adminUserId: adminUser.id,
+    customerOrgId: contractorOrg.id,
+    customerUserId: customerUser.id,
+    supplierProfileId: supplierProfile.id,
+  });
 
   // Presentation / demo personas are opt-in only, so a routine production seed
   // never creates extra demo logins.

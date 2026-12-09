@@ -61,7 +61,7 @@ export interface PricingResult {
 }
 
 /** Half-up percentage of an integer minor amount, expressed in basis points. */
-function applyPct(amount: bigint, pct: number): bigint {
+export function applyPct(amount: bigint, pct: number): bigint {
   if (pct <= 0) return 0n;
   const bp = BigInt(Math.round(pct * 100));
   const denom = 10000n;

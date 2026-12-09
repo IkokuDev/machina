@@ -204,33 +204,92 @@ model Organisation {
   name              String
   countryId         String
   cityId            String?
+  region            String?
   registrationNumber String?
   taxId             String?
+  contactEmail      String?
+  contactPhone      String?
+  billingEmail      String?
+  billingAddress    String?
   status            OrgStatus        @default(ACTIVE)
+  /// Application-level verification of the organisation record (not an
+  /// enterprise IdP). KYC documents live on the existing document models.
+  verificationStatus OrganisationVerificationStatus @default(UNVERIFIED)
+  archivedAt        DateTime?
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
 
   country        Country         @relation(fields: [countryId], references: [id])
   memberships    OrgMembership[]
+  invitations    OrganisationInvitation[]
   supplierProfile SupplierProfile?
+  // Mining vertical (additive): projects, sites and shift templates owned by an org.
+  miningProjects      MiningProject[]
+  mineSites           MineSite[]
+  miningShiftTemplates MiningShiftTemplate[]
 
   @@index([type])
+  @@index([status])
   @@map("organisation")
 }
 
+/// Application-level organisation membership. A user may hold one active
+/// membership per organisation (enforced by the unique constraint); the role is
+/// carried both here (the primary role, for fast reads) and as a `RoleAssignment`
+/// scoped to the organisation (the authorisation source of truth).
 model OrgMembership {
   id             String              @id @default(cuid())
   organisationId String
   userId         String
   status         OrgMembershipStatus @default(ACTIVE)
+  /// The member's primary organisation role (`RoleCode` org role). Mirrors the
+  /// organisation-scoped `RoleAssignment`; nullable only for legacy rows.
+  role           RoleCode?
   title          String?
+  invitedById    String?
+  invitedAt      DateTime?
+  acceptedAt     DateTime?
+  joinedAt       DateTime?
+  suspendedAt    DateTime?
+  removedAt      DateTime?
   createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @default(now()) @updatedAt
 
   organisation Organisation @relation(fields: [organisationId], references: [id])
   user         User         @relation(fields: [userId], references: [id])
 
   @@unique([organisationId, userId])
+  @@index([userId])
+  @@index([organisationId])
+  @@index([status])
   @@map("org_membership")
+}
+
+/// A pending invitation to join an organisation. The raw token is never stored:
+/// only its SHA-256 hash is persisted, so a database leak cannot be replayed.
+model OrganisationInvitation {
+  id             String                       @id @default(cuid())
+  organisationId String
+  email          String
+  /// Set when the invitee already has an account; null for an email-only invite.
+  invitedUserId  String?
+  role           RoleCode
+  status         OrganisationInvitationStatus @default(PENDING)
+  tokenHash      String                       @unique
+  invitedById    String?
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+  revokedAt      DateTime?
+  declinedAt     DateTime?
+  createdAt      DateTime                     @default(now())
+  updatedAt      DateTime                     @default(now()) @updatedAt
+
+  organisation Organisation @relation(fields: [organisationId], references: [id])
+
+  @@index([organisationId, status])
+  @@index([email, status])
+  @@index([expiresAt])
+  @@map("organisation_invitation")
 }
 
 model RoleAssignment {
@@ -271,6 +330,10 @@ model AuthSession {
   expiresAt        DateTime
   revokedAt        DateTime?
   lastUsedAt       DateTime?
+  /// The organisation this session is currently acting as (multi-tenant
+  /// convenience context). Never treated as proof of membership: the auth
+  /// pipeline re-validates an active membership for it on every request.
+  activeOrganisationId String?
   createdAt        DateTime  @default(now())
 
   user User @relation(fields: [userId], references: [id])
@@ -430,6 +493,12 @@ model Machine {
   currentServiceAreaId String?
   // The flatbed/lowbed the owner nominate to mobilise this machine (optional).
   preferredLowbedVehicleId String?
+  // Operating-vertical eligibility (mining expansion). Construction stays the
+  // default so every existing listing behaves exactly as before.
+  availableForConstruction Boolean          @default(true)
+  availableForMining       Boolean          @default(false)
+  /// Free-text operating constraints (site restrictions, wet/dry season notes).
+  miningNotes              String?
   publishedAt        DateTime?
   createdAt          DateTime             @default(now())
   updatedAt          DateTime             @updatedAt
@@ -445,10 +514,15 @@ model Machine {
   availabilityBlocks MachineAvailabilityBlock[]
   holds              AvailabilityHold[]
   bookings           Booking[]
+  // Mining operations records (shift logs, production, downtime).
+  miningShiftLogs        MiningShiftLog[]
+  miningProductionRecords MiningProductionRecord[]
+  miningDowntimeRecords  MiningDowntimeRecord[]
 
   @@index([status, primaryCityId])
   @@index([categoryId, classId])
   @@index([status, createdAt])
+  @@index([availableForMining, status])
   @@map("machine")
 }
 
@@ -566,6 +640,15 @@ model OperatorProfile {
   /// Admin-only verification notes. NEVER returned on a customer-safe view.
   adminNotes             String?
 
+  // Mining capability (mining expansion). All optional so existing operators
+  // are unaffected; the public directory still masks private fields.
+  miningExperienceYears  Int?
+  remoteSiteAvailable    Boolean               @default(false)
+  /// Mining site types the operator has worked (e.g. OPEN_PIT, QUARRY, UNDERGROUND).
+  miningSiteTypes        String[]              @default([])
+  /// Preferred shift patterns (e.g. DAY, NIGHT, 12H, ROTATIONAL).
+  shiftPreferences       String[]              @default([])
+
   supplierProfile SupplierProfile?        @relation(fields: [supplierProfileId], references: [id])
   photoAsset      Asset?                  @relation("OperatorPhoto", fields: [photoAssetId], references: [id])
   credentials     OperatorCredential[]
@@ -573,9 +656,11 @@ model OperatorProfile {
   competencies    OperatorMachineClass[]
   rates           OperatorRate[]
   experiences     OperatorExperience[]
+  miningExperiences OperatorMiningExperience[]
   reviews         OperatorReview[]
   holds           AvailabilityHold[]
   bookings        Booking[]
+  miningShiftLogs MiningShiftLog[]
 
   @@index([status])
   @@index([primaryCityId, status])
@@ -945,6 +1030,7 @@ model AuditEvent {
   @@index([entityType, entityId])
   @@index([resourceType, resourceId])
   @@index([actorUserId, createdAt])
+  @@index([organisationId, createdAt])
   @@index([action, createdAt])
   @@index([outcome, createdAt])
   @@index([correlationId])
@@ -1086,15 +1172,25 @@ model QuoteSession {
   expiryAt          DateTime?
   notes             String?
 
+  // Mining vertical (additive). CONSTRUCTION default keeps existing quotes intact.
+  vertical          OperatingVertical  @default(CONSTRUCTION)
+  miningProjectId   String?
+  mineSiteId        String?
+  pricingBasis      MiningPricingBasis?
+  shiftTemplateId   String?
+  miningRequestJson Json?
+
   createdAt         DateTime    @default(now())
   updatedAt         DateTime    @updatedAt
 
   lineItems QuoteLineItem[]
 
   @@index([customerUserId, status])
+  @@index([customerOrgId, status])
   @@index([cityId, status])
   @@index([customerUserId, updatedAt])
   @@index([updatedAt])
+  @@index([vertical, status])
   @@map("quote_session")
 }
 
@@ -1165,6 +1261,12 @@ model Booking {
   siteLocationId     String?
   siteAddress        String?
 
+  // Operating vertical (mining expansion). CONSTRUCTION is the default so every
+  // existing booking behaves exactly as before.
+  vertical           OperatingVertical @default(CONSTRUCTION)
+  miningProjectId    String?
+  mineSiteId         String?
+
   machineId          String
   operatorSource     OperatorSource @default(PLATFORM)
   operatorProfileId  String?
@@ -1209,6 +1311,8 @@ model Booking {
   operatorProfile   OperatorProfile?    @relation(fields: [operatorProfileId], references: [id])
   lowbedVehicle     LowbedVehicle?      @relation(fields: [lowbedVehicleId], references: [id])
   technicianProfile TechnicianProfile?  @relation(fields: [technicianProfileId], references: [id])
+  miningProject     MiningProject?      @relation(fields: [miningProjectId], references: [id])
+  mineSite          MineSite?           @relation(fields: [mineSiteId], references: [id])
 
   participants    BookingParticipant[]
   milestones      BookingMilestone[]
@@ -1224,12 +1328,23 @@ model Booking {
   debriefs        PilotDebrief[]
   interventions   PilotIntervention[]
   review          OperatorReview?
+  // Mining vertical operational records (additive).
+  miningProfile           MiningBookingProfile?
+  miningShiftLogs         MiningShiftLog[]
+  miningProductionRecords MiningProductionRecord[]
+  miningDowntimeRecords   MiningDowntimeRecord[]
+  miningChangeOrders      MiningChangeOrder[]
+  miningOperationalEvents MiningOperationalEvent[]
 
   @@index([customerUserId, status])
   @@index([machineId, startAt, endAt])
   @@index([status, createdAt])
   @@index([customerUserId, createdAt])
+  @@index([customerOrgId, status])
   @@index([createdAt])
+  @@index([vertical, status])
+  @@index([miningProjectId])
+  @@index([mineSiteId])
   @@map("booking")
 }
 
@@ -1605,12 +1720,33 @@ enum OrganisationType {
 enum OrgStatus {
   ACTIVE
   SUSPENDED
+  /// Soft-archived: records are retained (financial/audit/compliance history is
+  /// never destroyed) but the organisation is closed to new work.
+  ARCHIVED
+}
+
+enum OrganisationVerificationStatus {
+  UNVERIFIED
+  PENDING
+  VERIFIED
 }
 
 enum OrgMembershipStatus {
   INVITED
   ACTIVE
   SUSPENDED
+  /// Membership ended by an owner/admin. History is retained for audit.
+  REMOVED
+  /// Invitee declined the invitation; no membership was ever active.
+  DECLINED
+}
+
+enum OrganisationInvitationStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  REVOKED
+  EXPIRED
 }
 
 enum UserStatus {
@@ -1629,6 +1765,17 @@ enum RoleCode {
   OPERATOR
   LOWBED_PROVIDER
   PDI_TECHNICIAN
+  // Customer-organisation roles (multi-user accounts). Kept distinct from the
+  // platform roles above and from the provider/self-service roles: an
+  // organisation role is always granted *through* a membership.
+  ORGANISATION_OWNER
+  PROJECT_MANAGER
+  SITE_MANAGER
+  PROCUREMENT_REQUESTER
+  PROCUREMENT_APPROVER
+  OPERATIONS_COORDINATOR
+  FINANCE_REVIEWER
+  READ_ONLY_STAKEHOLDER
 }
 
 enum OtpPurpose {
@@ -2353,4 +2500,468 @@ enum AuditSource {
   JOB
   WEBHOOK
   SYSTEM
+}
+
+// ===========================================================================
+// Mining vertical (expansion).
+//
+// Additive only: nothing here changes the construction flow. A booking simply
+// carries `vertical = MINING` plus optional project/site links, and mining
+// projects/sites/shift-logs/production/downtime/change-orders hang off it.
+// Money is integer minor units (kobo); measurements are Decimal with units.
+// ===========================================================================
+
+/// The operating vertical a request, quote or booking belongs to.
+enum OperatingVertical {
+  CONSTRUCTION
+  MINING
+}
+
+enum MiningProjectStatus {
+  PLANNED
+  ACTIVE
+  ON_HOLD
+  COMPLETED
+  CANCELLED
+}
+
+/// How a mining booking is priced. Never inferred from free text.
+enum MiningPricingBasis {
+  HOURLY
+  DAILY
+  PER_SHIFT
+  WEEKLY
+  PROJECT
+  STANDBY
+  OUTPUT_LINKED
+}
+
+enum MineSiteOwnership {
+  CUSTOMER_OWNED
+  SUPPLIER_OWNED
+  THIRD_PARTY
+}
+
+enum MiningRequirementType {
+  INDUCTION
+  SAFETY_CERTIFICATE
+  MEDICAL_FITNESS
+  EQUIPMENT_PERMIT
+  OPERATOR_EXPERIENCE
+  PPE
+  INSURANCE
+  DOCUMENTATION
+}
+
+enum MiningRequirementScope {
+  SITE
+  MACHINE
+  OPERATOR
+  TECHNICIAN
+}
+
+enum MiningRequirementStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  EXPIRED
+}
+
+/// Explicit unit for production metrics — a quantity is meaningless without one.
+enum ProductionUnit {
+  TONNES
+  CUBIC_METRES
+  METRES_DRILLED
+  LOADS
+  CYCLES
+}
+
+enum DowntimeType {
+  PLANNED
+  UNPLANNED
+}
+
+enum DowntimeStatus {
+  REPORTED
+  ACKNOWLEDGED
+  IN_PROGRESS
+  RESOLVED
+  DISPUTED
+}
+
+enum MiningChangeOrderStatus {
+  DRAFT
+  AWAITING_CUSTOMER
+  AWAITING_OPERATIONS
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+/// Structured mining operational events (brief §11). Kept as an enum so reports
+/// and alerts can key on a stable value rather than free text.
+enum MiningEventType {
+  DISPATCH_CONFIRMED
+  ARRIVED_MOBILISATION_ORIGIN
+  ARRIVED_MINE_SITE
+  SITE_INDUCTION_COMPLETED
+  MACHINE_ACCEPTED_ON_SITE
+  SHIFT_START
+  SHIFT_END
+  CHECK_IN_FAILED
+  BREAKDOWN_REPORTED
+  BREAKDOWN_ACKNOWLEDGED
+  RECOVERY_DISPATCHED
+  REPLACEMENT_REQUESTED
+  WORK_RESUMED
+  EXTENSION_REQUESTED
+  DEMOBILISATION_STARTED
+  DEMOBILISATION_COMPLETED
+  BOOKING_COMPLETED
+}
+
+enum MiningEventStatus {
+  PENDING
+  DONE
+  FAILED
+}
+
+/// A customer's mining project — the billing/operational container for bookings.
+model MiningProject {
+  id               String              @id @default(cuid())
+  reference        String              @unique
+  name             String
+  customerOrgId    String
+  status           MiningProjectStatus @default(PLANNED)
+  currencyCode     String              @default("NGN")
+  startDate        DateTime?
+  expectedEndDate  DateTime?
+  cityId           String?
+  procurementNotes String?
+  procApprovalRequired Boolean         @default(false)
+  primaryContactName     String?
+  primaryContactPhone    String?
+  operationalContactName String?
+  operationalContactPhone String?
+  billingContactName     String?
+  billingContactPhone    String?
+  notes            String?
+  constraints      String?
+  createdById      String
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  customerOrg       Organisation            @relation(fields: [customerOrgId], references: [id])
+  sites             MineSite[]
+  bookings          Booking[]
+  shiftTemplates    MiningShiftTemplate[]
+  changeOrders      MiningChangeOrder[]
+  operationalEvents MiningOperationalEvent[]
+
+  @@index([customerOrgId, status])
+  @@index([status, createdAt])
+  @@map("mining_project")
+}
+
+/// A mine or quarry site with access, safety and induction context.
+model MineSite {
+  id                 String             @id @default(cuid())
+  projectId          String
+  organisationId     String?
+  name               String
+  addressLine        String
+  cityId             String?
+  region             String?
+  countryCode        String?            @default("NG")
+  latitude           Decimal?           @db.Decimal(9, 6)
+  longitude          Decimal?           @db.Decimal(9, 6)
+  accessInstructions String?
+  restrictedAccess   Boolean            @default(false)
+  operatingHours     String?
+  shiftWindows       String?
+  emergencyContactName  String?
+  emergencyContactPhone String?
+  inductionRequired  Boolean            @default(true)
+  ppeRequirements    String[]           @default([])
+  medicalRequirements String?
+  permitRequirements String?
+  accommodationNotes String?
+  transportNotes     String?
+  connectivityNotes  String?
+  ownership          MineSiteOwnership  @default(CUSTOMER_OWNED)
+  isActive           Boolean            @default(true)
+  createdById        String
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  project           MiningProject           @relation(fields: [projectId], references: [id])
+  organisation      Organisation?           @relation(fields: [organisationId], references: [id])
+  requirements      MineSiteRequirement[]
+  bookings          Booking[]
+  operationalEvents MiningOperationalEvent[]
+
+  @@index([projectId, isActive])
+  @@index([organisationId, createdAt])
+  @@map("mine_site")
+}
+
+/// A structured site/compliance requirement (brief §4) rather than free text.
+model MineSiteRequirement {
+  id              String                   @id @default(cuid())
+  mineSiteId      String
+  requirementType MiningRequirementType
+  scope           MiningRequirementScope   @default(SITE)
+  title           String
+  description     String?
+  isMandatory     Boolean                  @default(true)
+  expiresAt       DateTime?
+  status          MiningRequirementStatus  @default(PENDING)
+  verifiedById    String?
+  verifiedAt      DateTime?
+  rejectionReason String?
+  /// Optional linkage to a specific resource (machine/operator/technician id).
+  resourceType    String?
+  resourceId      String?
+  createdAt       DateTime                 @default(now())
+
+  mineSite MineSite @relation(fields: [mineSiteId], references: [id])
+
+  @@index([mineSiteId, status])
+  @@index([status, expiresAt])
+  @@map("mine_site_requirement")
+}
+
+/// Reusable shift definition (name, window, premium, max hours).
+model MiningShiftTemplate {
+  id               String   @id @default(cuid())
+  projectId        String?
+  organisationId   String?
+  name             String
+  startTime        String // "06:00"
+  endTime          String // "18:00"
+  breakMinutes     Int      @default(60)
+  isNight          Boolean  @default(false)
+  overtimeAfterHours Int?
+  shiftPremiumPct  Int      @default(0)
+  maxScheduledHours Int     @default(12)
+  createdAt        DateTime @default(now())
+
+  project    MiningProject? @relation(fields: [projectId], references: [id])
+  organisation Organisation? @relation(fields: [organisationId], references: [id])
+  shiftLogs  MiningShiftLog[]
+
+  @@index([projectId])
+  @@index([organisationId])
+  @@map("mining_shift_template")
+}
+
+/// Mining-specific attributes of a booking (1:1). Pricing basis, shift pattern
+/// and output-linked configuration live here — never in free text.
+model MiningBookingProfile {
+  id                   String              @id @default(cuid())
+  bookingId            String              @unique
+  pricingBasis         MiningPricingBasis  @default(PER_SHIFT)
+  shiftTemplateId      String?
+  shiftsPerDay         Int                 @default(1)
+  expectedHoursPerDay  Decimal?            @db.Decimal(6, 2)
+  productionUnit       ProductionUnit?
+  outputRateMinorPerUnit BigInt?
+  mobilisationLegsNote String?
+  remoteSiteSurchargeMinor BigInt?
+  standbyRateMinor     BigInt?
+  overtimeRateMinorPerHour BigInt?
+  notes                String?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@map("mining_booking_profile")
+}
+
+/// A single shift's operational record (brief §10).
+model MiningShiftLog {
+  id               String    @id @default(cuid())
+  bookingId        String
+  machineId        String
+  operatorProfileId String?
+  shiftTemplateId  String?
+  shiftDate        DateTime
+  shiftName        String
+  startAt          DateTime
+  endAt            DateTime
+  breakMinutes     Int       @default(0)
+  operatingHours   Decimal   @db.Decimal(8, 2)
+  idleHours        Decimal?  @db.Decimal(8, 2)
+  standbyHours     Decimal?  @db.Decimal(8, 2)
+  meterStart       Decimal?  @db.Decimal(14, 2)
+  meterEnd         Decimal?  @db.Decimal(14, 2)
+  fuelIssuedLitres Decimal?  @db.Decimal(12, 2)
+  fuelConsumedLitres Decimal? @db.Decimal(12, 2)
+  workArea         String?
+  weatherCondition String?
+  delayReason      String?
+  safetyIncident   Boolean   @default(false)
+  breakdownFlag    Boolean   @default(false)
+  notes            String?
+  approvedById     String?
+  approvedAt       DateTime?
+  recordedById     String
+  createdAt        DateTime  @default(now())
+
+  booking        Booking                 @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  machine        Machine                 @relation(fields: [machineId], references: [id])
+  operatorProfile OperatorProfile?       @relation(fields: [operatorProfileId], references: [id])
+  shiftTemplate  MiningShiftTemplate?    @relation(fields: [shiftTemplateId], references: [id])
+  productionRecords MiningProductionRecord[]
+
+  @@index([bookingId, shiftDate])
+  @@index([machineId, shiftDate])
+  @@map("mining_shift_log")
+}
+
+/// A production record. `unit` is mandatory whenever output pricing/reporting
+/// depends on it (brief §10).
+model MiningProductionRecord {
+  id             String         @id @default(cuid())
+  shiftLogId     String?
+  bookingId      String
+  machineId      String
+  productionDate DateTime
+  quantity       Decimal        @db.Decimal(14, 3)
+  unit           ProductionUnit
+  workArea       String?
+  notes          String?
+  recordedById   String
+  createdAt      DateTime       @default(now())
+
+  shiftLog MiningShiftLog? @relation(fields: [shiftLogId], references: [id])
+  booking  Booking         @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  machine  Machine         @relation(fields: [machineId], references: [id])
+
+  @@index([bookingId, productionDate])
+  @@index([machineId, productionDate])
+  @@map("mining_production_record")
+}
+
+/// Planned/unplanned maintenance and breakdown downtime (brief §12). A machine
+/// with an open downtime record is not available for new work.
+model MiningDowntimeRecord {
+  id                  String         @id @default(cuid())
+  bookingId           String?
+  machineId           String
+  type                DowntimeType   @default(UNPLANNED)
+  status              DowntimeStatus @default(REPORTED)
+  faultDescription    String
+  severity            String?
+  startedAt           DateTime
+  endedAt             DateTime?
+  durationMinutes     Int?
+  reportedById        String
+  acknowledgedById    String?
+  technicianProfileId String?
+  replacementDecided  Boolean        @default(false)
+  customerNotified    Boolean        @default(false)
+  resolutionNotes     String?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  booking  Booking?  @relation(fields: [bookingId], references: [id])
+  machine  Machine   @relation(fields: [machineId], references: [id])
+
+  @@index([machineId, status])
+  @@index([bookingId, status])
+  @@index([status, createdAt])
+  @@map("mining_downtime_record")
+}
+
+/// A change order / extension against an approved booking (brief §9). Material
+/// changes are never applied silently — they are recorded and approved here.
+model MiningChangeOrder {
+  id                     String                    @id @default(cuid())
+  reference              String                    @unique
+  bookingId              String
+  projectId              String?
+  requestedById          String
+  reason                 String
+  status                 MiningChangeOrderStatus   @default(DRAFT)
+  changeJson             Json
+  originalSnapshotJson   Json?
+  revisedQuoteJson       Json?
+  paymentImpactMinor     BigInt?
+  customerApprovedById   String?
+  customerApprovedAt     DateTime?
+  operationsApprovedById String?
+  operationsApprovedAt   DateTime?
+  decisionReason         String?
+  createdAt              DateTime                  @default(now())
+  updatedAt              DateTime                  @updatedAt
+
+  booking Booking                    @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  project MiningProject?             @relation(fields: [projectId], references: [id])
+  events  MiningChangeOrderEvent[]
+
+  @@index([bookingId, status])
+  @@index([projectId])
+  @@map("mining_change_order")
+}
+
+model MiningChangeOrderEvent {
+  id            String   @id @default(cuid())
+  changeOrderId String
+  actorUserId   String
+  action        String
+  note          String?
+  createdAt     DateTime @default(now())
+
+  changeOrder MiningChangeOrder @relation(fields: [changeOrderId], references: [id], onDelete: Cascade)
+
+  @@index([changeOrderId, createdAt])
+  @@map("mining_change_order_event")
+}
+
+/// Structured mining operational event stream (brief §11). The platform stays
+/// the source of truth: phone/WhatsApp outcomes must be recorded back here.
+model MiningOperationalEvent {
+  id           String             @id @default(cuid())
+  bookingId    String
+  projectId    String?
+  mineSiteId   String?
+  type         MiningEventType
+  status       MiningEventStatus  @default(DONE)
+  actorUserId  String
+  occurredAt   DateTime           @default(now())
+  reason       String?
+  reference    String?
+  metadataJson Json?
+  createdAt    DateTime           @default(now())
+
+  booking  Booking        @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  project  MiningProject? @relation(fields: [projectId], references: [id])
+  mineSite MineSite?      @relation(fields: [mineSiteId], references: [id])
+
+  @@index([bookingId, type])
+  @@index([projectId, createdAt])
+  @@index([type, occurredAt])
+  @@map("mining_operational_event")
+}
+
+/// Structured mining work history (brief §6). Distinct from the generic
+/// OperatorExperience so mining experience is queryable for matching.
+model OperatorMiningExperience {
+  id                String    @id @default(cuid())
+  operatorProfileId String
+  siteType          String // OPEN_PIT | QUARRY | UNDERGROUND | ...
+  role              String
+  machineClasses    String[]  @default([])
+  startedAt         DateTime?
+  endedAt           DateTime?
+  description       String?
+  verified          Boolean   @default(false)
+  createdAt         DateTime  @default(now())
+
+  operatorProfile OperatorProfile @relation(fields: [operatorProfileId], references: [id])
+
+  @@index([operatorProfileId])
+  @@map("operator_mining_experience")
 }

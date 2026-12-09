@@ -49,6 +49,13 @@ export const ANALYTICS_EVENTS = [
   "operator_profile_completed",
   "operator_credential_submitted",
   "operator_profile_published",
+  // Mining operating vertical (additive; construction events above untouched).
+  "mining_request_started",
+  "mining_booking_created",
+  "mining_shift_logged",
+  "mining_production_recorded",
+  "mining_breakdown_reported",
+  "mining_change_order_created",
 ] as const;
 
 export type AnalyticsEvent = (typeof ANALYTICS_EVENTS)[number];

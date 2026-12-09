@@ -35,6 +35,7 @@ import { pilotRoutes } from "./modules/pilot/routes.js";
 import { approvalRoutes } from "./modules/approvals/routes.js";
 import { ledgerRoutes } from "./modules/ledger/routes.js";
 import { reconciliationRoutes } from "./modules/reconciliation/routes.js";
+import { miningRoutes } from "./modules/mining/routes.js";
 
 /**
  * Compose the modular monolith. Each domain module registers its own routes;
@@ -158,6 +159,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(approvalRoutes);
   await app.register(ledgerRoutes);
   await app.register(reconciliationRoutes);
+  // Mining operating vertical (additive; construction routes above untouched).
+  await app.register(miningRoutes);
 
   app.get("/", async () => ({
     service: env.SERVICE_NAME,

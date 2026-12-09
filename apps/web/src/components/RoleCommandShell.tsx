@@ -35,18 +35,21 @@ interface NavItem {
 const CUSTOMER_NAV: NavItem[] = [
   { href: "/dashboard", label: "Dashboard", icon: "🏠" },
   { href: "/book", label: "New booking", icon: "🚧" },
+  { href: "/mining", label: "Mining", icon: "⛏️" },
   { href: "/directory", label: "Directory", icon: "📋" },
   { href: "/checkin", label: "Daily check-in", icon: "✓" },
 ];
 
 const PARTNER_NAV: NavItem[] = [
   { href: "/partners", label: "Partner dashboard", icon: "🤝" },
+  { href: "/mining", label: "Mining", icon: "⛏️" },
   { href: "/directory", label: "Directory", icon: "📋" },
 ];
 
 const TECHNICIAN_NAV: NavItem[] = [
   { href: "/technician", label: "Technician profile", icon: "🔧" },
   { href: "/pdi", label: "PDI assignments", icon: "✓" },
+  { href: "/mining", label: "Mining", icon: "⛏️" },
 ];
 
 const OPS_NAV: NavItem[] = [
@@ -64,6 +67,7 @@ const OPS_NAV: NavItem[] = [
   { href: "/ops/pilot", label: "Pilot console", icon: "🚀" },
   { href: "/ops/technicians", label: "Technicians", icon: "🔧" },
   { href: "/ops/config", label: "Configuration", icon: "⚙" },
+  { href: "/mining/dashboard", label: "Mining dashboards", icon: "⛏️", permission: "mining:manage" },
 ];
 
 /** Determine which nav groups to show based on the user's roles and permissions. */

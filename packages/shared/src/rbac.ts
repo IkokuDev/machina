@@ -112,6 +112,18 @@ export const PERMISSIONS = [
   "kyc:approve",
   "payout:initiate",
   "refund:initiate",
+  // Mining operating vertical (additive). Mining reuses the platform's existing
+  // booking/payment/ops foundations; these permissions only gate the mining
+  // project, site, compliance and operations surfaces.
+  "mining:read",
+  /** Create and manage the caller's own mining projects and mine sites. */
+  "mining:project",
+  /** Record shift logs, production, check-ins, events and downtime. */
+  "mining:operate",
+  /** Platform management: requirements, compliance verification, maintenance. */
+  "mining:manage",
+  /** Decide operations approvals on mining change orders and releases. */
+  "mining:approve",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -140,6 +152,9 @@ const CUSTOMER_PERMISSIONS: Permission[] = [
   "checkpoint:submit",
   "dispute:open",
   "dispute:read",
+  // Mining: customers read mining data and manage their own projects/sites.
+  "mining:read",
+  "mining:project",
 ];
 
 const COMPANY_ADMIN_PERMISSIONS: Permission[] = [
@@ -200,6 +215,11 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "reconciliation:view",
     "user:suspend",
     "user:reinstate",
+    // Mining: operations run mining projects, sites, compliance and live ops.
+    "mining:read",
+    "mining:manage",
+    "mining:operate",
+    "mining:approve",
   ],
   FINANCE_ADMIN: [
     "org:read",
@@ -231,6 +251,8 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "ledger:adjust",
     "reconciliation:view",
     "reconciliation:resolve",
+    // Mining: finance reads mining financials & reconciliation.
+    "mining:read",
   ],
   COMPLIANCE_ADMIN: [
     "org:read",
@@ -254,6 +276,9 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "pii:download",
     "kyc:approve",
     "reconciliation:view",
+    // Mining: compliance verifies site requirements and provider eligibility.
+    "mining:read",
+    "mining:manage",
   ],
   COMPANY_ADMIN: COMPANY_ADMIN_PERMISSIONS,
   CUSTOMER: CUSTOMER_PERMISSIONS,
@@ -269,6 +294,8 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "booking:read",
     "dispatch:read",
     "payout:read",
+    // Mining: owners see their mining-eligible machines and assignments.
+    "mining:read",
   ],
   OPERATOR: [
     "org:read",
@@ -277,6 +304,9 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "dispatch:read",
     "dispatch:update",
     "checkpoint:submit",
+    // Mining: operators record shift logs, production and check-ins.
+    "mining:read",
+    "mining:operate",
   ],
   LOWBED_PROVIDER: [
     "org:read",
@@ -288,6 +318,8 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "booking:read",
     "dispatch:read",
     "dispatch:update",
+    // Mining: lowbed providers see mining mobilisation jobs.
+    "mining:read",
   ],
   PDI_TECHNICIAN: [
     "org:read",
@@ -297,6 +329,9 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "booking:read",
     "dispatch:read",
     "dispatch:update",
+    // Mining: technicians see assigned mining inspections.
+    "mining:read",
+    "mining:operate",
   ],
 };
 

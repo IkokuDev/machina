@@ -62,6 +62,10 @@ export async function startE2EEnv(): Promise<E2EEnv> {
   // Keep the polling worker out of the way; tests drive the queue explicitly
   // via `app.jobs.runOnce()` so job timing is deterministic.
   process.env.JOBS_WORKER_ENABLED = "false";
+  // Keep the seed to reference data only: no opt-in demo personas or demo
+  // operations (which would pre-create live bookings that reserve shared
+  // resources and consume the pilot concurrency cap).
+  process.env.SEED_DEMO_PERSONAS = "false";
 
   try {
     await pg.initialise();

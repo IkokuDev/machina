@@ -110,6 +110,8 @@ abuja-machinery-platform/
 
 **Pilot controls and scorecard**: a singleton `pilot_config` row (concurrent-booking cap, required verified supplier, forced-PDI threshold) and an exit-gate scorecard. See §K and `docs/operations/pilot-runbook.md`.
 
+**Mining operating vertical** (additive expansion): a mining surface that **reuses** the existing customer/supplier/operator/PDI/lowbed/booking/payment/ops/admin/reporting foundations rather than replacing them. It adds mining projects, mine sites, site requirements, shift templates, mining bookings (seven configurable pricing bases), shift/production/downtime logging, change orders, compliance gating and six role dashboards, plus a mining order-builder and a homepage mining section on the web app. Construction workflows and routes are untouched. See `docs/operations/mining-vertical.md`.
+
 ***
 
 ## B. Prerequisites

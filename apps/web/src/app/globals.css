@@ -586,6 +586,25 @@ button.loading::after {
   color: var(--muted);
 }
 
+/* Mining vertical band (mining expansion §17). Additive only — the
+   construction sections above are untouched and share the same tokens. */
+.mining-band {
+  background: linear-gradient(180deg, var(--color-surface-raised), var(--color-surface-muted));
+  border: 1px solid var(--color-border-strong);
+  border-radius: 18px;
+  padding: 32px;
+}
+
+.mining-band .grid {
+  margin-top: 18px;
+}
+
+@media (max-width: 620px) {
+  .mining-band {
+    padding: 22px 16px;
+  }
+}
+
 .site-footer {
   border-top: 1px solid var(--border);
   margin-top: 48px;

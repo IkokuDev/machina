@@ -946,6 +946,359 @@ export interface SiteLocationView {
   createdAt: string;
 }
 
+// --- Mining vertical (mining expansion §4–§16) ----------------------------
+//
+// Mining is an operating vertical on the same platform. These views are the
+// customer/operator/technician/staff-facing projections of the existing mining
+// API surface; nothing here is construction-specific and no construction call
+// is changed. Decimal columns (hours, quantities, coordinates) arrive as strings.
+
+export interface MiningProjectView {
+  id: string;
+  reference: string;
+  name: string;
+  status: string;
+  currencyCode: string;
+  startDate: string | null;
+  expectedEndDate: string | null;
+  cityId: string | null;
+  procurementNotes: string | null;
+  procApprovalRequired: boolean;
+  primaryContactName: string | null;
+  primaryContactPhone: string | null;
+  operationalContactName: string | null;
+  operationalContactPhone: string | null;
+  billingContactName: string | null;
+  billingContactPhone: string | null;
+  notes: string | null;
+  constraints: string | null;
+  sites?: { id: string; name: string; isActive: boolean }[];
+  createdAt: string;
+}
+
+export interface MineSiteRequirementView {
+  id: string;
+  mineSiteId: string;
+  requirementType: string;
+  scope: string;
+  title: string;
+  description: string | null;
+  isMandatory: boolean;
+  status: string;
+  expiresAt: string | null;
+  verifiedAt: string | null;
+  rejectionReason: string | null;
+  resourceId: string | null;
+}
+
+export interface MineSiteView {
+  id: string;
+  projectId: string;
+  name: string;
+  addressLine: string;
+  region: string | null;
+  countryCode: string | null;
+  latitude: string | null;
+  longitude: string | null;
+  accessInstructions: string | null;
+  restrictedAccess: boolean;
+  operatingHours: string | null;
+  shiftWindows: string | null;
+  emergencyContactName: string | null;
+  inductionRequired: boolean;
+  ppeRequirements: string[];
+  medicalRequirements: string | null;
+  permitRequirements: string | null;
+  accommodationNotes: string | null;
+  connectivityNotes: string | null;
+  ownership: string;
+  isActive: boolean;
+  requirements?: MineSiteRequirementView[];
+}
+
+export interface MiningShiftTemplateView {
+  id: string;
+  name: string;
+  projectId: string | null;
+  startTime: string;
+  endTime: string;
+  breakMinutes: number;
+  isNight: boolean;
+  overtimeAfterHours: number | null;
+  shiftPremiumPct: number;
+  maxScheduledHours: number;
+}
+
+export interface MiningEquipmentView {
+  id: string;
+  title: string;
+  status: string;
+  availableForMining: boolean;
+  availableForConstruction: boolean;
+  category: { code: string; name: string };
+  class: { code: string; name: string } | null;
+  specValues: {
+    valueNumber: string | null;
+    valueText: string | null;
+    specDefinition: { code: string; name: string; unit: string | null };
+  }[];
+  supplierProfile: { displayName: string; type: string };
+  rateCards: { dailyRateMinor: string; currencyCode: string }[];
+}
+
+export interface MiningOperatorOption {
+  id: string;
+  fullName: string;
+  headline: string | null;
+  yearsExperience: number | null;
+  miningExperienceYears: number | null;
+  miningSiteTypes: string[];
+  remoteSiteAvailable: boolean;
+  availabilityStatus: string;
+  completedJobs: number;
+  rating: number | null;
+  ratingCount: number;
+  eligible: boolean;
+  blockers: string[];
+  highlights: string[];
+}
+
+export interface MiningQuoteView {
+  lines: {
+    code: string;
+    label: string;
+    quantity: number;
+    unitAmountMinor: string;
+    amountMinor: string;
+  }[];
+  rentalDays: number;
+  subtotalMinor: string;
+  customerFeeMinor: string;
+  customerTotalMinor: string;
+  depositMinor: string;
+  platformFeeMinor: string;
+  supplierPayoutMinor: string;
+  operatorPayoutMinor: string;
+  lowbedPayoutMinor: string;
+  pdiPayoutMinor: string;
+  meta: Record<string, unknown>;
+}
+
+export interface MiningBookingSummaryView {
+  id: string;
+  reference: string;
+  status: string;
+  vertical: string;
+  startAt: string;
+  endAt: string;
+  customerTotalMinor: string;
+  machine: { id: string; title: string } | null;
+  mineSite: { id: string; name: string } | null;
+  miningProfile: { pricingBasis: string; shiftsPerDay: number } | null;
+}
+
+export interface MiningShiftLogView {
+  id: string;
+  bookingId: string;
+  machineId: string;
+  operatorProfileId: string | null;
+  shiftDate: string;
+  shiftName: string;
+  startAt: string;
+  endAt: string;
+  breakMinutes: number;
+  operatingHours: string;
+  idleHours: string | null;
+  standbyHours: string | null;
+  meterStart: string | null;
+  meterEnd: string | null;
+  fuelIssuedLitres: string | null;
+  workArea: string | null;
+  weatherCondition: string | null;
+  delayReason: string | null;
+  safetyIncident: boolean;
+  breakdownFlag: boolean;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface MiningProductionRecordView {
+  id: string;
+  bookingId: string;
+  machineId: string;
+  productionDate: string;
+  quantity: string;
+  unit: string;
+  workArea: string | null;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface MiningDowntimeRecordView {
+  id: string;
+  bookingId: string | null;
+  machineId: string;
+  type: string;
+  status: string;
+  faultDescription: string;
+  severity: string | null;
+  startedAt: string;
+  endedAt: string | null;
+  durationMinutes: number | null;
+  replacementDecided: boolean;
+  customerNotified: boolean;
+  resolutionNotes: string | null;
+  createdAt: string;
+}
+
+export interface MiningChangeOrderView {
+  id: string;
+  reference: string;
+  bookingId: string;
+  reason: string;
+  status: string;
+  changeJson: unknown;
+  decisionReason: string | null;
+  createdAt: string;
+  events?: { id: string; action: string; note: string | null; createdAt: string }[];
+}
+
+export interface MiningOperationalEventView {
+  id: string;
+  bookingId: string;
+  type: string;
+  status: string;
+  occurredAt: string;
+  reason: string | null;
+  reference: string | null;
+}
+
+export interface MiningBookingDetailView extends MiningBookingSummaryView {
+  siteAddress: string | null;
+  miningProject: MiningProjectView | null;
+  mineSite: MineSiteView | null;
+  miningShiftLogs: MiningShiftLogView[];
+  miningProductionRecords: MiningProductionRecordView[];
+  miningDowntimeRecords: MiningDowntimeRecordView[];
+  miningChangeOrders: MiningChangeOrderView[];
+  miningOperationalEvents: MiningOperationalEventView[];
+}
+
+export interface MiningCustomerDashboardView {
+  periodDays: number;
+  projects: { total: number; active: number; items: MiningProjectView[] };
+  activeBookings: number;
+  upcomingShifts: { id: string; bookingId: string; shiftDate: string; shiftName: string }[];
+  assignments: { bookingId: string; reference: string; status: string; machineId: string; operatorProfileId: string | null }[];
+  openChangeOrders: { id: string; reference: string; bookingId: string; reason: string }[];
+  openBreakdowns: { id: string; bookingId: string | null; status: string; faultDescription: string }[];
+  productionSummary: { basis: string; byUnit: Record<string, number> };
+  downtimeSummary: { basis: string; totalMinutes: number };
+  outstandingApprovals: number;
+  quoteAndPayment: { byStatus: Record<string, number>; pipelineMinor: string };
+}
+
+export interface MiningOperationsDashboardView {
+  activeSites: number;
+  mobilisationsInProgress: { bookingId: string; reference: string; status: string }[];
+  machinesOnSite: number;
+  shiftStatus: { shiftsToday: number; period: string };
+  missingCheckIns: { bookingId: string; reference: string; machineId: string }[];
+  breakdowns: { id: string; bookingId: string | null; status: string; faultDescription: string }[];
+  openMaintenanceEvents: number;
+  complianceBlockers: { id: string; mineSiteId: string; title: string; status: string }[];
+  delayedJobs: { bookingId: string; reference: string }[];
+  extensionRequests: { id: string; reference: string; bookingId: string }[];
+  completionExceptions: { bookingId: string; reference: string }[];
+}
+
+export interface MiningFinanceDashboardView {
+  definitions: Record<string, string>;
+  miningBookings: number;
+  customerFundsHeldMinor: string;
+  equipmentHireRevenueMinor: string;
+  mobilisationRevenueMinor: string;
+  standbyRevenueMinor: string;
+  revenueByPricingBasis: Record<string, { count: number; grossMinor: string }>;
+  utilisationPct: number;
+  operatingHours: number;
+  downtimeMinutes: number;
+  costPerOperatingHourMinor: string;
+  costPerShiftMinor: string;
+}
+
+export interface MiningMachineOwnerDashboardView {
+  miningEligibleMachines: { id: string; title: string; status: string; availableForMining: boolean; availableForConstruction: boolean }[];
+  availability: { eligible: number; published: number };
+  currentSiteAssignments: { bookingId: string; reference: string; machineId: string; status: string; mineSiteId: string | null }[];
+  operatingHours: number;
+  utilisationPct: number;
+  maintenanceDue: { id: string; machineId: string; status: string }[];
+  downtimeMinutes: number;
+  pendingApprovalsOrDocuments: number;
+}
+
+export interface MiningOperatorDashboardView {
+  eligibleAssignments: { bookingId: string; reference: string; status: string; mineSiteId: string | null }[];
+  upcomingShifts: { id: string; shiftDate: string; shiftName: string }[];
+  checkIns: { id: string; type: string; occurredAt: string }[];
+  shiftLogs: number;
+  performanceHistory: { completedAssignments: number };
+}
+
+export interface MiningTechnicianDashboardView {
+  assignedInspections: { id: string; status: string; bookingId: string; reference: string; site: string | null }[];
+  checklistCompletion: number;
+  approvalStatus: Record<string, number>;
+}
+
+/** A created mining booking — the platform `Booking` row plus a duplicate flag. */
+export interface MiningBookingCreatedView {
+  booking: {
+    id: string;
+    reference: string;
+    status: string;
+    vertical: string;
+    startAt: string;
+    endAt: string;
+    customerTotalMinor: string;
+    depositMinor: string;
+    currencyCode: string;
+  };
+  duplicate: boolean;
+}
+
+export interface MiningBookingCreateInput {
+  miningProjectId?: string;
+  mineSiteId?: string;
+  machineId: string;
+  operatorSource?: "PLATFORM" | "OWNER_MANDATED" | "CUSTOMER_PROVIDED";
+  operatorProfileId?: string;
+  customerOperatorJson?: Record<string, unknown>;
+  lowbedVehicleId?: string;
+  technicianProfileId?: string;
+  startAt: string;
+  endAt: string;
+  pricingBasis: string;
+  quantity: number;
+  baseRateMinor?: string;
+  machineCount?: number;
+  operatorDays?: number;
+  shiftTemplateId?: string;
+  shiftsPerDay?: number;
+  expectedHoursPerDay?: number;
+  productionUnit?: string | null;
+  outputRateMinorPerUnit?: string | null;
+  mobilisationMinor?: string | null;
+  remoteSiteSurchargeMinor?: string | null;
+  standbyRateMinor?: string | null;
+  overtimeRateMinorPerHour?: string | null;
+  fuelSurchargeMinor?: string | null;
+  includePdi?: boolean;
+  notes?: string;
+  idempotencyKey?: string;
+}
+
 export function getAccessToken(): string | null {
   if (typeof window === "undefined") return null;
   return window.localStorage.getItem(ACCESS_KEY);
@@ -1848,6 +2201,347 @@ export const api = {
       auth: true,
       body: { reason },
     }),
+
+  // --- Mining vertical (mining expansion §4–§18) ---------------------------
+  // All mining endpoints live under `/v1/mining` and are permission-gated. The
+  // client always sends auth so server-side role checks (and never the client)
+  // decide eligibility, pricing and compliance.
+
+  miningProjects: (params: { status?: string; limit?: number; cursor?: string } = {}) =>
+    request<{ items: MiningProjectView[]; nextCursor: string | null }>(
+      `/v1/mining/projects${toQuery(params)}`,
+      { auth: true },
+    ),
+
+  createMiningProject: (input: {
+    name: string;
+    reference?: string;
+    status?: string;
+    currencyCode?: string;
+    startDate?: string;
+    expectedEndDate?: string;
+    cityId?: string;
+    procurementNotes?: string;
+    procApprovalRequired?: boolean;
+    primaryContactName?: string;
+    primaryContactPhone?: string;
+    operationalContactName?: string;
+    operationalContactPhone?: string;
+    billingContactName?: string;
+    billingContactPhone?: string;
+    notes?: string;
+    constraints?: string;
+  }) => request<MiningProjectView>("/v1/mining/projects", { method: "POST", auth: true, body: input }),
+
+  miningProject: (id: string) => request<MiningProjectView>(`/v1/mining/projects/${id}`, { auth: true }),
+
+  miningSites: (projectId: string, params: { limit?: number; cursor?: string } = {}) =>
+    request<{ items: MineSiteView[]; nextCursor: string | null }>(
+      `/v1/mining/projects/${projectId}/sites${toQuery(params)}`,
+      { auth: true },
+    ),
+
+  createMineSite: (
+    projectId: string,
+    input: {
+      name: string;
+      addressLine: string;
+      cityId?: string;
+      region?: string;
+      countryCode?: string;
+      latitude?: number;
+      longitude?: number;
+      accessInstructions?: string;
+      restrictedAccess?: boolean;
+      operatingHours?: string;
+      shiftWindows?: string;
+      emergencyContactName?: string;
+      emergencyContactPhone?: string;
+      inductionRequired?: boolean;
+      ppeRequirements?: string[];
+      medicalRequirements?: string;
+      permitRequirements?: string;
+      accommodationNotes?: string;
+      transportNotes?: string;
+      connectivityNotes?: string;
+      ownership?: string;
+    },
+  ) => request<MineSiteView>(`/v1/mining/projects/${projectId}/sites`, { method: "POST", auth: true, body: input }),
+
+  miningSite: (id: string) => request<MineSiteView>(`/v1/mining/sites/${id}`, { auth: true }),
+
+  miningRequirements: (siteId: string) =>
+    request<{ items: MineSiteRequirementView[] }>(`/v1/mining/sites/${siteId}/requirements`, { auth: true }),
+
+  createMiningRequirement: (
+    siteId: string,
+    input: {
+      requirementType: string;
+      scope?: string;
+      title: string;
+      description?: string;
+      isMandatory?: boolean;
+      expiresAt?: string;
+      resourceType?: string;
+      resourceId?: string;
+    },
+  ) =>
+    request<MineSiteRequirementView>(`/v1/mining/sites/${siteId}/requirements`, {
+      method: "POST",
+      auth: true,
+      body: input,
+    }),
+
+  verifyMiningRequirement: (id: string, status: string, reason?: string) =>
+    request<MineSiteRequirementView>(`/v1/mining/requirements/${id}/verify`, {
+      method: "POST",
+      auth: true,
+      body: { status, reason },
+    }),
+
+  miningShiftTemplates: (params: { projectId?: string; limit?: number; cursor?: string } = {}) =>
+    request<{ items: MiningShiftTemplateView[]; nextCursor: string | null }>(
+      `/v1/mining/shift-templates${toQuery(params)}`,
+      { auth: true },
+    ),
+
+  createMiningShiftTemplate: (input: {
+    name: string;
+    projectId?: string;
+    startTime: string;
+    endTime: string;
+    breakMinutes?: number;
+    isNight?: boolean;
+    overtimeAfterHours?: number;
+    shiftPremiumPct?: number;
+    maxScheduledHours?: number;
+  }) =>
+    request<MiningShiftTemplateView>("/v1/mining/shift-templates", { method: "POST", auth: true, body: input }),
+
+  miningEquipment: (params: {
+    categoryCode?: string;
+    cityId?: string;
+    miningOnly?: boolean;
+    limit?: number;
+    cursor?: string;
+  } = {}) =>
+    request<{ items: MiningEquipmentView[]; nextCursor: string | null }>(
+      `/v1/mining/equipment${toQuery(params)}`,
+      { auth: true },
+    ),
+
+  miningOperators: (params: {
+    siteId?: string;
+    classId?: string;
+    requiredExperienceYears?: number;
+    requiresRemoteSite?: boolean;
+    limit?: number;
+    cursor?: string;
+  } = {}) =>
+    request<{ items: MiningOperatorOption[]; nextCursor: string | null }>(
+      `/v1/mining/operators${toQuery(params)}`,
+      { auth: true },
+    ),
+
+  miningQuote: (input: {
+    machineId?: string;
+    pricingBasis: string;
+    quantity: number;
+    baseRateMinor?: string;
+    machineCount?: number;
+    operatorDays?: number;
+    operatorSource?: "PLATFORM" | "OWNER_MANDATED" | "CUSTOMER_PROVIDED" | "NONE";
+    operatorDailyRateMinor?: string | null;
+    includePdi?: boolean;
+    pdiFeeMinor?: string | null;
+    mobilisationMinor?: string | null;
+    remoteSiteSurchargeMinor?: string | null;
+    standbyHours?: number;
+    standbyRateMinorPerHour?: string | null;
+    overtimeHours?: number;
+    overtimeRateMinorPerHour?: string | null;
+    fuelSurchargeMinor?: string | null;
+    productionUnit?: string | null;
+    outputRateMinorPerUnit?: string | null;
+    cityId?: string;
+  }) => request<MiningQuoteView>("/v1/mining/quote", { method: "POST", auth: true, body: input }),
+
+  miningBookings: (params: { status?: string; projectId?: string; machineId?: string; limit?: number; cursor?: string } = {}) =>
+    request<{ items: MiningBookingSummaryView[]; nextCursor: string | null }>(
+      `/v1/mining/bookings${toQuery(params)}`,
+      { auth: true },
+    ),
+
+  createMiningBooking: (input: MiningBookingCreateInput) =>
+    request<MiningBookingCreatedView>("/v1/mining/bookings", { method: "POST", auth: true, body: input }),
+
+  miningBooking: (id: string) => request<MiningBookingDetailView>(`/v1/mining/bookings/${id}`, { auth: true }),
+
+  miningShiftLogs: (bookingId: string) =>
+    request<{ items: MiningShiftLogView[] }>(`/v1/mining/bookings/${bookingId}/shift-logs`, { auth: true }),
+
+  createMiningShiftLog: (
+    bookingId: string,
+    input: {
+      machineId?: string;
+      operatorProfileId?: string;
+      shiftTemplateId?: string;
+      shiftDate: string;
+      shiftName: string;
+      startAt: string;
+      endAt: string;
+      breakMinutes?: number;
+      operatingHours: number;
+      idleHours?: number;
+      standbyHours?: number;
+      meterStart?: number;
+      meterEnd?: number;
+      fuelIssuedLitres?: number;
+      fuelConsumedLitres?: number;
+      workArea?: string;
+      weatherCondition?: string;
+      delayReason?: string;
+      safetyIncident?: boolean;
+      breakdownFlag?: boolean;
+      notes?: string;
+    },
+  ) =>
+    request<MiningShiftLogView>(`/v1/mining/bookings/${bookingId}/shift-logs`, {
+      method: "POST",
+      auth: true,
+      body: input,
+    }),
+
+  miningProduction: (bookingId: string) =>
+    request<{ items: MiningProductionRecordView[] }>(`/v1/mining/bookings/${bookingId}/production`, { auth: true }),
+
+  createMiningProduction: (
+    bookingId: string,
+    input: {
+      shiftLogId?: string;
+      machineId?: string;
+      productionDate: string;
+      quantity: number;
+      unit: string;
+      workArea?: string;
+      notes?: string;
+    },
+  ) =>
+    request<MiningProductionRecordView>(`/v1/mining/bookings/${bookingId}/production`, {
+      method: "POST",
+      auth: true,
+      body: input,
+    }),
+
+  miningEvents: (bookingId: string, params: { status?: string; limit?: number; cursor?: string } = {}) =>
+    request<{ items: MiningOperationalEventView[]; nextCursor: string | null }>(
+      `/v1/mining/bookings/${bookingId}/events${toQuery(params)}`,
+      { auth: true },
+    ),
+
+  createMiningEvent: (
+    bookingId: string,
+    input: {
+      type: string;
+      status?: "PENDING" | "DONE" | "FAILED";
+      occurredAt?: string;
+      reason?: string;
+      reference?: string;
+      metadata?: Record<string, unknown>;
+      machineId?: string;
+    },
+  ) =>
+    request<MiningOperationalEventView>(`/v1/mining/bookings/${bookingId}/events`, {
+      method: "POST",
+      auth: true,
+      body: input,
+    }),
+
+  miningBookingDowntime: (bookingId: string) =>
+    request<{ items: MiningDowntimeRecordView[] }>(`/v1/mining/bookings/${bookingId}/downtime`, { auth: true }),
+
+  reportMiningDowntime: (
+    bookingId: string,
+    input: {
+      machineId?: string;
+      type?: string;
+      faultDescription: string;
+      severity?: string;
+      startedAt: string;
+      replacementDecided?: boolean;
+      customerNotified?: boolean;
+    },
+  ) =>
+    request<MiningDowntimeRecordView>(`/v1/mining/bookings/${bookingId}/downtime`, {
+      method: "POST",
+      auth: true,
+      body: input,
+    }),
+
+  updateMiningDowntime: (
+    id: string,
+    input: {
+      status?: string;
+      endedAt?: string;
+      technicianProfileId?: string;
+      replacementDecided?: boolean;
+      customerNotified?: boolean;
+      resolutionNotes?: string;
+    },
+  ) =>
+    request<MiningDowntimeRecordView>(`/v1/mining/downtime/${id}`, { method: "PATCH", auth: true, body: input }),
+
+  miningDowntimeList: (params: { status?: string; machineId?: string; limit?: number; cursor?: string } = {}) =>
+    request<{ items: MiningDowntimeRecordView[]; nextCursor: string | null }>(
+      `/v1/mining/downtime${toQuery(params)}`,
+      { auth: true },
+    ),
+
+  miningChangeOrders: (bookingId: string) =>
+    request<{ items: MiningChangeOrderView[] }>(`/v1/mining/bookings/${bookingId}/change-orders`, { auth: true }),
+
+  createMiningChangeOrder: (bookingId: string, input: { reason: string; change: Record<string, unknown> }) =>
+    request<MiningChangeOrderView>(`/v1/mining/bookings/${bookingId}/change-orders`, {
+      method: "POST",
+      auth: true,
+      body: input,
+    }),
+
+  decideMiningChangeOrder: (
+    id: string,
+    input: { decision: "APPROVE" | "REJECT"; reason?: string; party?: "CUSTOMER" | "OPERATIONS" },
+  ) =>
+    request<MiningChangeOrderView>(`/v1/mining/change-orders/${id}/decision`, {
+      method: "POST",
+      auth: true,
+      body: input,
+    }),
+
+  miningCompliance: (params: { status?: string; limit?: number; cursor?: string } = {}) =>
+    request<{
+      items: MineSiteRequirementView[];
+      nextCursor: string | null;
+      cleared: boolean;
+      blockers: string[];
+    }>(`/v1/mining/compliance${toQuery(params)}`, { auth: true }),
+
+  miningDashboardCustomer: () =>
+    request<MiningCustomerDashboardView>("/v1/mining/dashboards/customer", { auth: true }),
+
+  miningDashboardOperations: () =>
+    request<MiningOperationsDashboardView>("/v1/mining/dashboards/operations", { auth: true }),
+
+  miningDashboardFinance: () =>
+    request<MiningFinanceDashboardView>("/v1/mining/dashboards/finance", { auth: true }),
+
+  miningDashboardMachineOwner: () =>
+    request<MiningMachineOwnerDashboardView>("/v1/mining/dashboards/machine-owner", { auth: true }),
+
+  miningDashboardOperator: () =>
+    request<MiningOperatorDashboardView>("/v1/mining/dashboards/operator", { auth: true }),
+
+  miningDashboardTechnician: () =>
+    request<MiningTechnicianDashboardView>("/v1/mining/dashboards/technician", { auth: true }),
 };
 
 /** Build a `?a=1&b=2` suffix from defined, non-empty params. */

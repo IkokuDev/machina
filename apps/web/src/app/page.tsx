@@ -70,6 +70,39 @@ const AREAS = [
   "Gwagwalada",
 ];
 
+const MINING_CAPABILITIES = [
+  {
+    ico: "⛏️",
+    title: "Mining & quarry equipment",
+    body: "Excavators, loaders, graders, dump trucks, drill rigs, crushers, bowsers and generators — classified and filtered for mine and quarry work.",
+  },
+  {
+    ico: "🧑‍🏭",
+    title: "Vetted operators & crew",
+    body: "Match operators on equipment, mining experience, induction status and remote-site availability — with the reason each one is eligible.",
+  },
+  {
+    ico: "🪪",
+    title: "Site compliance & induction",
+    body: "Induction, safety, medical, PPE and permit requirements captured as structured, verifiable records with expiry tracking.",
+  },
+  {
+    ico: "📸",
+    title: "PDI & inspection evidence",
+    body: "Configurable pre-delivery checklists with photo evidence and approval. Nothing dispatches to a mine site until the inspection clears.",
+  },
+  {
+    ico: "🚚",
+    title: "Lowbed & remote-site mobilisation",
+    body: "Mobilisation and demobilisation legs, capacity checks, access constraints and remote-site surcharges — all itemised on the quote.",
+  },
+  {
+    ico: "📈",
+    title: "Shifts, production & reporting",
+    body: "Shift logs, check-ins, production with explicit units, downtime and utilisation — recorded on the platform, never only in WhatsApp.",
+  },
+];
+
 export default function HomePage() {
   const [authed, setAuthed] = useState(false);
 
@@ -86,6 +119,7 @@ export default function HomePage() {
         </div>
         <div className="nav-links">
           <a href="#how">How it works</a>
+          <a href="#mining">Mining</a>
           <a href="#pricing">Pricing</a>
           <Link href="/directory">Directory</Link>
           <a href="#partners">Partners</a>
@@ -156,6 +190,37 @@ export default function HomePage() {
             </div>
           ))}
         </div>
+      </section>
+
+      <section className="section mining-band" id="mining">
+        <span className="eyebrow">Mining &amp; quarry mobilisation</span>
+        <h2 className="heading">Mining equipment and site mobilisation</h2>
+        <p className="sub">
+          Source verified heavy equipment, capable operators, inspection and lowbed mobilisation for
+          demanding mine and quarry sites. Build the complete requirement in one request and keep
+          project operations, shifts, breakdowns and completion records in one place.
+        </p>
+        <div className="grid cols-3">
+          {MINING_CAPABILITIES.map((c) => (
+            <div className="feature" key={c.title}>
+              <span className="ico" aria-hidden>{c.ico}</span>
+              <h3>{c.title}</h3>
+              <p>{c.body}</p>
+            </div>
+          ))}
+        </div>
+        <div className="cta-row" style={{ marginTop: 20 }}>
+          <Link href="/mining/request" className="btn">
+            Plan a mining mobilisation
+          </Link>
+          <Link href="/mining" className="btn ghost">
+            Open the mining console
+          </Link>
+        </div>
+        <p className="hint">
+          Already have a construction order? <Link href="/book">Build your equipment package</Link>{" "}
+          works exactly as before — mining is a separate, optional path.
+        </p>
       </section>
 
       <section className="section" id="how">
