@@ -8,6 +8,7 @@
  *   pnpm db:seed
  */
 import { PrismaClient, type Prisma } from "@prisma/client";
+import { createHash } from "node:crypto";
 
 const prisma = new PrismaClient();
 
@@ -17,6 +18,30 @@ const SUPPLIER_PHONE = process.env.SEED_SUPPLIER_PHONE ?? "+2348000000003";
 // A second platform finance user so dual-control approvals (Workstream F) can be
 // exercised: one user requests a payout release / refund, a different one approves.
 const FINANCE_PHONE = process.env.SEED_FINANCE_PHONE ?? "+2348000000012";
+// Customer-organisation teammates (multi-user accounts): distinct roles on the
+// synthetic customer organisation so the workspace, permission matrix and
+// maker-checker rules are demonstrable with more than one user.
+const ORG_FINANCE_PHONE = process.env.SEED_ORG_FINANCE_PHONE ?? "+2348000000021";
+const ORG_STAKEHOLDER_PHONE = process.env.SEED_ORG_STAKEHOLDER_PHONE ?? "+2348000000022";
+
+/** Every role the seeder may grant (platform + self-service + organisation). */
+type SeedRole =
+  | "SUPER_ADMIN"
+  | "FINANCE_ADMIN"
+  | "COMPANY_ADMIN"
+  | "CUSTOMER"
+  | "MACHINE_OWNER"
+  | "OPERATOR"
+  | "LOWBED_PROVIDER"
+  | "PDI_TECHNICIAN"
+  | "ORGANISATION_OWNER"
+  | "PROJECT_MANAGER"
+  | "SITE_MANAGER"
+  | "PROCUREMENT_REQUESTER"
+  | "PROCUREMENT_APPROVER"
+  | "OPERATIONS_COORDINATOR"
+  | "FINANCE_REVIEWER"
+  | "READ_ONLY_STAKEHOLDER";
 
 async function seedLocations() {
   await prisma.currency.upsert({
@@ -362,6 +387,12 @@ async function seedNotificationTemplates() {
     { key: "supplier.confirm", channel: "WHATSAPP", body: "New booking request {{reference}} for {{machine}}. Reply to confirm or open {{link}}." },
     { key: "booking.confirmed", channel: "WHATSAPP", body: "Booking {{reference}} is confirmed. Dispatch details will follow." },
     { key: "pdi.scheduled", channel: "WHATSAPP", body: "Pre-delivery inspection for {{reference}} is scheduled for {{scheduledAt}}. Details: {{link}}" },
+    // Organisation membership (multi-user accounts).
+    { key: "org.invitation", channel: "EMAIL", subject: "You've been invited to a Groundline organisation", body: "You have been invited to join {{organisation}} as {{role}}. Accept the invitation here: {{link}}" },
+    { key: "org.invitation_accepted", channel: "EMAIL", subject: "Your organisation invitation was accepted", body: "{{member}} accepted your invitation to join {{organisation}}." },
+    { key: "org.invitation_revoked", channel: "EMAIL", subject: "An organisation invitation was revoked", body: "The invitation for {{email}} to join {{organisation}} has been revoked." },
+    { key: "org.role_changed", channel: "EMAIL", subject: "Your organisation role changed", body: "Your role in {{organisation}} is now {{role}}." },
+    { key: "org.member_removed", channel: "EMAIL", subject: "Your organisation membership ended", body: "Your membership of {{organisation}} has been closed." },
   ];
   for (const t of templates) {
     await prisma.notificationTemplate.upsert({
@@ -505,7 +536,7 @@ async function seedOrganisationsAndUsers() {
   return { adminUser, platformOrg, contractorOrg, supplierOrg, supplierProfile, customerUser, supplierUser };
 }
 
-async function ensureRoleAssignment(userId: string, organisationId: string | null, role: "SUPER_ADMIN" | "FINANCE_ADMIN" | "COMPANY_ADMIN" | "CUSTOMER" | "MACHINE_OWNER" | "OPERATOR" | "LOWBED_PROVIDER" | "PDI_TECHNICIAN") {
+async function ensureRoleAssignment(userId: string, organisationId: string | null, role: SeedRole) {
   const existing = await prisma.roleAssignment.findFirst({
     where: { userId, organisationId, role },
   });
@@ -721,6 +752,14 @@ async function seedFlags() {
       description:
         "Use the live geocoding/routing provider (Google/Mapbox) instead of the offline gazetteer + haversine estimate.",
       enabled: false,
+      rolloutPct: 100,
+      environments: [] as string[],
+    },
+    {
+      key: "org.workspaces",
+      description:
+        "Customer-organisation workspaces and multi-user accounts. Server-enforced: gates organisation creation and invitations.",
+      enabled: true,
       rolloutPct: 100,
       environments: [] as string[],
     },
@@ -1483,6 +1522,124 @@ async function seedMining(input: {
   console.log("[seed] mining vertical seeded.");
 }
 
+/**
+ * Synthetic customer-organisation workspace (multi-user accounts). Additive and
+ * idempotent: it attaches organisation roles and teammates to the existing
+ * synthetic `org_contractor_demo` organisation so the member-management,
+ * permission-matrix and maker-checker flows are demonstrable.
+ *
+ * Clearly labelled synthetic: the pending invitation uses a fixed, non-secret
+ * token hash and an example.com email that no real user can authenticate as.
+ */
+async function seedOrganisationWorkspace(input: {
+  cityId: string;
+  ownerUserId: string;
+  contractorOrgId: string;
+}) {
+  const { cityId, ownerUserId, contractorOrgId } = input;
+  const day = 86_400_000;
+
+  // The existing demo customer becomes the organisation owner.
+  await prisma.orgMembership.update({
+    where: { organisationId_userId: { organisationId: contractorOrgId, userId: ownerUserId } },
+    data: {
+      role: "ORGANISATION_OWNER",
+      title: "Organisation Owner",
+      acceptedAt: new Date(),
+      joinedAt: new Date(),
+    },
+  });
+  await ensureRoleAssignment(ownerUserId, contractorOrgId, "ORGANISATION_OWNER");
+
+  // A finance reviewer: can view financials, may never move money.
+  const financeUser = await prisma.user.upsert({
+    where: { phoneE164: ORG_FINANCE_PHONE },
+    update: { fullName: "Demo Finance Reviewer", defaultOrgId: contractorOrgId },
+    create: {
+      phoneE164: ORG_FINANCE_PHONE,
+      fullName: "Demo Finance Reviewer",
+      phoneVerifiedAt: new Date(),
+      defaultOrgId: contractorOrgId,
+    },
+  });
+  await prisma.orgMembership.upsert({
+    where: { organisationId_userId: { organisationId: contractorOrgId, userId: financeUser.id } },
+    update: { status: "ACTIVE", role: "FINANCE_REVIEWER" },
+    create: {
+      organisationId: contractorOrgId,
+      userId: financeUser.id,
+      status: "ACTIVE",
+      role: "FINANCE_REVIEWER",
+      title: "Finance Reviewer",
+      acceptedAt: new Date(),
+      joinedAt: new Date(),
+    },
+  });
+  await ensureRoleAssignment(financeUser.id, contractorOrgId, "FINANCE_REVIEWER");
+
+  // A read-only stakeholder: sees the workspace, approves nothing.
+  const stakeholderUser = await prisma.user.upsert({
+    where: { phoneE164: ORG_STAKEHOLDER_PHONE },
+    update: { fullName: "Demo Stakeholder (Read-only)", defaultOrgId: contractorOrgId },
+    create: {
+      phoneE164: ORG_STAKEHOLDER_PHONE,
+      fullName: "Demo Stakeholder (Read-only)",
+      phoneVerifiedAt: new Date(),
+      defaultOrgId: contractorOrgId,
+    },
+  });
+  await prisma.orgMembership.upsert({
+    where: { organisationId_userId: { organisationId: contractorOrgId, userId: stakeholderUser.id } },
+    update: { status: "ACTIVE", role: "READ_ONLY_STAKEHOLDER" },
+    create: {
+      organisationId: contractorOrgId,
+      userId: stakeholderUser.id,
+      status: "ACTIVE",
+      role: "READ_ONLY_STAKEHOLDER",
+      title: "Read-only Stakeholder",
+      acceptedAt: new Date(),
+      joinedAt: new Date(),
+    },
+  });
+  await ensureRoleAssignment(stakeholderUser.id, contractorOrgId, "READ_ONLY_STAKEHOLDER");
+
+  // One pending invitation (synthetic). The raw token is not stored; this fixed
+  // hash is a labelled fixture and cannot be accepted without the matching email.
+  const invitationTokenHash = createHash("sha256").update("seed-org-invitation-pending").digest("hex");
+  await prisma.organisationInvitation.upsert({
+    where: { tokenHash: invitationTokenHash },
+    update: { status: "PENDING", expiresAt: new Date(Date.now() + 14 * day) },
+    create: {
+      organisationId: contractorOrgId,
+      email: "seed.invitee@demo-contractor.example",
+      role: "PROJECT_MANAGER",
+      tokenHash: invitationTokenHash,
+      invitedById: ownerUserId,
+      expiresAt: new Date(Date.now() + 14 * day),
+    },
+  });
+
+  // A quote awaiting organisation approval (inert: no hold, no shared resource).
+  await prisma.quoteSession.upsert({
+    where: { id: "quote_org_demo_01" },
+    update: {},
+    create: {
+      id: "quote_org_demo_01",
+      customerUserId: ownerUserId,
+      customerOrgId: contractorOrgId,
+      cityId,
+      status: "QUOTED",
+      currentStep: 5,
+      vertical: "MINING",
+      miningProjectId: "mining_project_demo",
+      pricingBasis: "DAILY",
+      rentalDays: 14,
+    },
+  });
+
+  console.log("[seed] organisation workspace seeded (synthetic).");
+}
+
 async function main() {
   console.log("[seed] locations…");
   const city = await seedLocations();
@@ -1514,6 +1671,16 @@ async function main() {
     customerOrgId: contractorOrg.id,
     customerUserId: customerUser.id,
     supplierProfileId: supplierProfile.id,
+  });
+
+  // Customer-organisation workspace & multi-user accounts (additive; the
+  // existing demo customer organisation gains roles, teammates and a pending
+  // invitation so the workspace is demonstrable).
+  console.log("[seed] organisation workspace…");
+  await seedOrganisationWorkspace({
+    cityId: city.id,
+    ownerUserId: customerUser.id,
+    contractorOrgId: contractorOrg.id,
   });
 
   // Presentation / demo personas are opt-in only, so a routine production seed

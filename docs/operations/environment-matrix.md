@@ -112,6 +112,27 @@ reads the matching `NEXT_PUBLIC_APP_MODE` build variable to render demo-only UI.
 See [presentation-mode.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/presentation-mode.md)
 for the runbook, the safe example configuration, and how to disable it.
 
+## Organisation workspaces (`org.workspaces`)
+
+Organisation workspaces are gated by the database-driven feature flag
+`org.workspaces` (not an environment variable), enforced server-side on
+organisation **creation** and **invitation issuing**. Reading historical
+organisation-owned records is not gated, so disabling the flag closes new signup
+without hiding existing data.
+
+| Environment | `org.workspaces` default |
+| --- | --- |
+| local | **on** (declared in the flag registry, enabled by the seed) |
+| presentation | on — synthetic data only |
+| staging | controlled via the admin console |
+| production | ships **off-by-default** for new creation; enabled deliberately when ready |
+
+Because it is a flag, no new required environment variable is introduced. See
+[organisations.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/organisations.md)
+for the full model and
+[feature-flags.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/feature-flags.md)
+for the flag machinery.
+
 ## Build identity
 
 `APP_VERSION`, `APP_COMMIT` and `APP_BUILD_TIME` are stamped by the deploy

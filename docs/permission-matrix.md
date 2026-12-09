@@ -109,3 +109,19 @@ Independently of permissions, **the initiator of a request may never decide it**
 
 `apps/api/test/unit/admin-controls.test.ts` pins that each action maps to a known
 permission and that the approval state machine is terminal once decided.
+
+## Organisation roles (multi-user accounts)
+
+Organisation roles are a **separate** axis from the platform roles above. They are
+never members of `PLATFORM_ROLES`, are not granted any admin-control permission,
+and a platform operations administrator is never represented as an organisation
+owner. Their permission table lives in `ORG_ROLE_PERMISSIONS`
+([`packages/shared/src/rbac.ts`](../packages/shared/src/rbac.ts)) and the auth
+pipeline grants only the **active** organisation's role permissions, so a role in
+one tenant never leaks into another.
+
+The full role → permission matrix, the deliberate maker-checker separations, and
+the tenant-isolation rules are documented in
+[`docs/operations/organisations.md`](operations/organisations.md). The matrix is
+pinned by `apps/api/test/unit/organisations.test.ts` and exercised end-to-end by
+`apps/api/test/e2e/organisations.test.ts`.

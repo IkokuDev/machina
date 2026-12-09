@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
 import { api, clearTokens, getAccessToken, type CurrentUser } from "@/lib/api";
 import { isPresentationMode } from "@/lib/mode";
+import { OrganisationSwitcher } from "@/components/OrganisationSwitcher";
 
 /**
  * RoleCommandShell — shared authenticated layout for all role-based screens.
@@ -40,6 +41,11 @@ const CUSTOMER_NAV: NavItem[] = [
   { href: "/checkin", label: "Daily check-in", icon: "✓" },
 ];
 
+/** Shown to anyone with at least one organisation membership. */
+const ORG_NAV: NavItem[] = [
+  { href: "/organisations", label: "Organisation", icon: "🏢" },
+];
+
 const PARTNER_NAV: NavItem[] = [
   { href: "/partners", label: "Partner dashboard", icon: "🤝" },
   { href: "/mining", label: "Mining", icon: "⛏️" },
@@ -71,7 +77,7 @@ const OPS_NAV: NavItem[] = [
 ];
 
 /** Determine which nav groups to show based on the user's roles and permissions. */
-function navForUser(roles: string[], permissions: string[] = []): NavItem[] {
+function navForUser(roles: string[], permissions: string[] = [], organisationCount = 0): NavItem[] {
   const items: NavItem[] = [];
   const hasOps = roles.some((r) =>
     ["SUPER_ADMIN", "OPERATIONS_AGENT", "FINANCE_ADMIN", "COMPLIANCE_ADMIN"].includes(r),
@@ -84,6 +90,7 @@ function navForUser(roles: string[], permissions: string[] = []): NavItem[] {
 
   const permitted = (item: NavItem) => !item.permission || permissions.includes(item.permission);
 
+  if (organisationCount > 0) items.push(...ORG_NAV);
   if (isCustomer) items.push(...CUSTOMER_NAV);
   if (isPartner) items.push(...PARTNER_NAV);
   if (isTechnician) items.push(...TECHNICIAN_NAV);
@@ -159,7 +166,7 @@ export function RoleCommandShell({ children, title, headerActions, user }: RoleC
   const effectiveUser = user ?? fetchedUser;
   const roles = effectiveUser?.roles ?? [];
   const permissions = effectiveUser?.permissions ?? [];
-  const navItems = navForUser(roles, permissions);
+  const navItems = navForUser(roles, permissions, effectiveUser?.organisations?.length ?? 0);
   const userName = effectiveUser?.fullName ?? "Account";
 
   function handleLogout() {
@@ -190,6 +197,7 @@ export function RoleCommandShell({ children, title, headerActions, user }: RoleC
     <div className="rcs-sidebar-footer">
       <div className="rcs-user-name">{userName}</div>
       <div>{roles.join(", ") || "No role assigned"}</div>
+      {effectiveUser ? <OrganisationSwitcher /> : null}
       {isPresentationMode ? (
         <Link
           href="/dashboard"

@@ -838,7 +838,10 @@ function systemAuth(): AuthContext {
     userId: SMS_SYSTEM_USER,
     sessionId: "system",
     roles: [],
+    orgRoles: [],
+    activeOrganisationId: null,
     permissions: new Set(),
+    platformPermissions: new Set(),
     organisationIds: [],
     isPlatformStaff: true,
   };

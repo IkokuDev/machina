@@ -21,6 +21,12 @@ export const FLAG_REGISTRY: FlagDeclaration[] = [
       "Use the live geocoding/routing provider (Google/Mapbox) instead of the offline gazetteer + haversine estimate. Off by default so the pilot runs entirely on the offline estimate until a paid provider is field-validated.",
     defaultEnabled: false,
   },
+  {
+    key: "org.workspaces",
+    description:
+      "Customer-organisation workspaces and multi-user accounts (create an organisation, invite members). Enforced server-side. Disable to freeze new organisation creation and invitations while retaining read access to historical organisation-owned records.",
+    defaultEnabled: true,
+  },
 ];
 
 export function flagDeclaration(key: string): FlagDeclaration | undefined {

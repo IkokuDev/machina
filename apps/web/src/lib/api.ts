@@ -1387,6 +1387,162 @@ export interface CheckInSyncResult {
   }[];
 }
 
+// --- Organisations (multi-user accounts) ---------------------------------
+// The client never decides tenant access: every organisation call is
+// authenticated, and the server resolves the active organisation from the
+// session and re-checks membership on each request.
+
+export type OrganisationRole =
+  | "ORGANISATION_OWNER"
+  | "PROJECT_MANAGER"
+  | "SITE_MANAGER"
+  | "PROCUREMENT_REQUESTER"
+  | "PROCUREMENT_APPROVER"
+  | "OPERATIONS_COORDINATOR"
+  | "FINANCE_REVIEWER"
+  | "READ_ONLY_STAKEHOLDER";
+
+export type OrganisationType = "INDIVIDUAL" | "CONTRACTOR" | "SUPPLIER";
+
+export interface OrganisationSummary {
+  id: string;
+  name: string;
+  type: string;
+  status: string;
+  role: string;
+  membershipStatus: string;
+  isActive: boolean;
+}
+
+export interface OrganisationDetail {
+  id: string;
+  type: string;
+  name: string;
+  countryId: string;
+  cityId: string | null;
+  region: string | null;
+  registrationNumber: string | null;
+  taxId: string | null;
+  contactEmail: string | null;
+  contactPhone: string | null;
+  billingEmail: string | null;
+  billingAddress: string | null;
+  status: string;
+  verificationStatus: string;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ActiveOrganisation {
+  organisation: OrganisationDetail | null;
+  role: string | null;
+  permissions: string[];
+}
+
+export interface OrganisationOverview {
+  organisation: { id: string; name: string; type: string; status: string; verificationStatus: string };
+  role: string | null;
+  counts: {
+    projects: number;
+    activeProjects: number;
+    sites: number;
+    activeBookings: number;
+    pendingQuotes: number;
+    changeOrdersAwaiting: number;
+    openDowntime: number;
+    members?: number;
+    pendingInvitations?: number;
+  };
+  finance: { visible: boolean };
+}
+
+export interface OrganisationMember {
+  id: string;
+  userId: string;
+  fullName: string;
+  email: string | null;
+  phone: string | null;
+  role: string;
+  status: string;
+  title: string | null;
+  invitedAt: string | null;
+  acceptedAt: string | null;
+  joinedAt: string | null;
+  suspendedAt: string | null;
+  removedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganisationInvitation {
+  id: string;
+  organisationId: string;
+  email: string;
+  role: string;
+  status: string;
+  expiresAt: string;
+  createdAt: string;
+  acceptedAt: string | null;
+  revokedAt: string | null;
+  declinedAt: string | null;
+}
+
+/** A cursor page of organisation-scoped resources of a given shape. */
+export interface OrgResourcePage<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+export interface OrgProjectRow {
+  id: string;
+  name: string;
+  reference: string | null;
+  status: string;
+  createdAt: string;
+}
+
+export interface OrgSiteRow {
+  id: string;
+  name: string;
+  region: string | null;
+  restrictedAccess?: boolean;
+  createdAt: string;
+}
+
+export interface OrgQuoteRow {
+  id: string;
+  status: string;
+  currentStep: number;
+  createdAt: string;
+}
+
+export interface OrgBookingRow {
+  id: string;
+  reference: string;
+  status: string;
+  startAt: string | null;
+  endAt: string | null;
+  createdAt: string;
+}
+
+export interface OrgChangeOrderRow {
+  id: string;
+  bookingId: string;
+  status: string;
+  reason: string | null;
+  createdAt: string;
+}
+
+export interface OrgAuditRow {
+  id: string;
+  action: string;
+  entityType: string | null;
+  entityId: string | null;
+  reason: string | null;
+  createdAt: string;
+}
+
 export const api = {
   requestOtp: (phone: string) =>
     request<{ sent: true; expiresInSeconds: number; devCode?: string }>("/auth/request-otp", {
@@ -2542,6 +2698,137 @@ export const api = {
 
   miningDashboardTechnician: () =>
     request<MiningTechnicianDashboardView>("/v1/mining/dashboards/technician", { auth: true }),
+
+  // --- Organisations (multi-user accounts) ---------------------------------
+  // The server derives the active organisation from the authenticated session;
+  // the client only renders what it is given and never decides access.
+  myOrganisations: () => request<OrganisationSummary[]>("/v1/me/organisations", { auth: true }),
+
+  activeOrganisation: () => request<ActiveOrganisation>("/v1/me/active-organisation", { auth: true }),
+
+  switchOrganisation: (id: string) =>
+    request<{ organisationId: string; role: string }>(`/v1/me/organisations/${id}/switch`, {
+      method: "POST",
+      auth: true,
+      body: {},
+    }),
+
+  createOrganisation: (input: {
+    name: string;
+    type: OrganisationType;
+    countryId?: string;
+    cityId?: string;
+    region?: string;
+    registrationNumber?: string;
+    taxId?: string;
+    contactEmail?: string;
+    contactPhone?: string;
+    billingEmail?: string;
+    billingAddress?: string;
+  }) => request<OrganisationDetail>("/v1/organisations", { method: "POST", auth: true, body: input }),
+
+  organisation: (id: string) => request<OrganisationDetail>(`/v1/organisations/${id}`, { auth: true }),
+
+  updateOrganisation: (
+    id: string,
+    patch: {
+      name?: string;
+      cityId?: string | null;
+      region?: string | null;
+      registrationNumber?: string | null;
+      taxId?: string | null;
+      contactEmail?: string | null;
+      contactPhone?: string | null;
+      billingEmail?: string | null;
+      billingAddress?: string | null;
+    },
+  ) => request<OrganisationDetail>(`/v1/organisations/${id}`, { method: "PATCH", auth: true, body: patch }),
+
+  archiveOrganisation: (id: string, reason: string) =>
+    request<OrganisationDetail>(`/v1/organisations/${id}/archive`, {
+      method: "POST",
+      auth: true,
+      body: { reason },
+    }),
+
+  organisationOverview: (id: string) =>
+    request<OrganisationOverview>(`/v1/organisations/${id}/overview`, { auth: true }),
+
+  organisationMembers: (id: string, params: { status?: string; limit?: number; cursor?: string } = {}) =>
+    request<OrgResourcePage<OrganisationMember>>(`/v1/organisations/${id}/members${toQuery(params)}`, { auth: true }),
+
+  organisationInvitations: (id: string, params: { status?: string; limit?: number; cursor?: string } = {}) =>
+    request<OrgResourcePage<OrganisationInvitation>>(`/v1/organisations/${id}/invitations${toQuery(params)}`, {
+      auth: true,
+    }),
+
+  /** Returns the raw invitation token exactly once, for delivery. */
+  inviteMember: (id: string, input: { email: string; role: OrganisationRole; reason?: string }) =>
+    request<{ invitation: OrganisationInvitation; token: string }>(`/v1/organisations/${id}/invitations`, {
+      method: "POST",
+      auth: true,
+      body: input,
+    }),
+
+  resendInvitation: (id: string, invitationId: string) =>
+    request<{ invitation: OrganisationInvitation; token: string }>(
+      `/v1/organisations/${id}/invitations/${invitationId}/resend`,
+      { method: "POST", auth: true, body: {} },
+    ),
+
+  revokeInvitation: (id: string, invitationId: string, reason?: string) =>
+    request<OrganisationInvitation>(`/v1/organisations/${id}/invitations/${invitationId}/revoke`, {
+      method: "POST",
+      auth: true,
+      body: { reason },
+    }),
+
+  acceptInvitation: (token: string) =>
+    request<{ organisationId: string; organisationName: string; role: string; membershipStatus: string }>(
+      `/v1/invitations/${encodeURIComponent(token)}/accept`,
+      { method: "POST", auth: true, body: {} },
+    ),
+
+  changeMemberRole: (id: string, memberId: string, input: { role: OrganisationRole; reason?: string }) =>
+    request<OrganisationMember>(`/v1/organisations/${id}/members/${memberId}/role`, {
+      method: "POST",
+      auth: true,
+      body: input,
+    }),
+
+  suspendMember: (id: string, memberId: string, reason?: string) =>
+    request<OrganisationMember>(`/v1/organisations/${id}/members/${memberId}/suspend`, {
+      method: "POST",
+      auth: true,
+      body: { reason },
+    }),
+
+  removeMember: (id: string, memberId: string, reason?: string) =>
+    request<OrganisationMember>(`/v1/organisations/${id}/members/${memberId}/remove`, {
+      method: "POST",
+      auth: true,
+      body: { reason },
+    }),
+
+  organisationProjects: (id: string, params: { status?: string; limit?: number; cursor?: string } = {}) =>
+    request<OrgResourcePage<OrgProjectRow>>(`/v1/organisations/${id}/projects${toQuery(params)}`, { auth: true }),
+
+  organisationSites: (id: string, params: { limit?: number; cursor?: string } = {}) =>
+    request<OrgResourcePage<OrgSiteRow>>(`/v1/organisations/${id}/sites${toQuery(params)}`, { auth: true }),
+
+  organisationQuotes: (id: string, params: { status?: string; limit?: number; cursor?: string } = {}) =>
+    request<OrgResourcePage<OrgQuoteRow>>(`/v1/organisations/${id}/quotes${toQuery(params)}`, { auth: true }),
+
+  organisationBookings: (id: string, params: { status?: string; limit?: number; cursor?: string } = {}) =>
+    request<OrgResourcePage<OrgBookingRow>>(`/v1/organisations/${id}/bookings${toQuery(params)}`, { auth: true }),
+
+  organisationChangeOrders: (id: string, params: { status?: string; limit?: number; cursor?: string } = {}) =>
+    request<OrgResourcePage<OrgChangeOrderRow>>(`/v1/organisations/${id}/change-orders${toQuery(params)}`, {
+      auth: true,
+    }),
+
+  organisationAuditEvents: (id: string, params: { limit?: number; cursor?: string } = {}) =>
+    request<OrgResourcePage<OrgAuditRow>>(`/v1/organisations/${id}/audit-events${toQuery(params)}`, { auth: true }),
 };
 
 /** Build a `?a=1&b=2` suffix from defined, non-empty params. */
