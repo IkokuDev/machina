@@ -37,6 +37,7 @@ import { ledgerRoutes } from "./modules/ledger/routes.js";
 import { reconciliationRoutes } from "./modules/reconciliation/routes.js";
 import { miningRoutes } from "./modules/mining/routes.js";
 import { organisationRoutes } from "./modules/organisations/routes.js";
+import { financeRoutes } from "./modules/finance/routes.js";
 
 /**
  * Compose the modular monolith. Each domain module registers its own routes;
@@ -164,6 +165,9 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(miningRoutes);
   // Customer-organisation workspace & multi-user accounts (additive).
   await app.register(organisationRoutes);
+  // Admin financial control centre + pricing rules + safe operational controls
+  // (audit remediation; additive over the existing ledger/payout/reconciliation).
+  await app.register(financeRoutes);
 
   app.get("/", async () => ({
     service: env.SERVICE_NAME,

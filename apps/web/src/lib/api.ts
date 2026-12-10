@@ -558,6 +558,211 @@ export interface AdminFinance {
   };
 }
 
+// --- Financial control centre (audit-remediation §5–§9, §18) --------------
+// Every metric the server returns carries its definition and its nature
+// (actual / estimate / liability / held) so the UI never presents an estimate
+// as settled cash, or money held for a supplier as platform revenue.
+
+export type FinanceMetricNature = "ACTUAL" | "ESTIMATE" | "LIABILITY" | "HELD";
+
+export interface FinanceMetricDefinition {
+  key: string;
+  label: string;
+  definition: string;
+  nature: FinanceMetricNature;
+}
+
+export interface FinanceOverview {
+  range: { from: string | null; to: string | null };
+  currencyCode: string;
+  generatedAt: string;
+  bookingCount: number;
+  metrics: Record<string, string | number>;
+  counts: { refunds: number; openDisputes: number };
+  definitions: FinanceMetricDefinition[];
+  custody: { status: string; provider: string | null; partnerName: string | null };
+  notes: string[];
+}
+
+export interface PricingRuleView {
+  id: string;
+  name: string;
+  status: string;
+  vertical: string | null;
+  equipmentCategoryId: string | null;
+  customerType: string | null;
+  supplierType: string | null;
+  pricingBasis: string | null;
+  currencyCode: string;
+  customerConvenienceFeePct: number | null;
+  supplierCommissionPct: number | null;
+  operatorServiceChargePct: number | null;
+  pdiChargeMinor: string | null;
+  mobilisationChargePct: number | null;
+  miningPremiumPct: number | null;
+  minPlatformFeeMinor: string | null;
+  maxPlatformFeeMinor: string | null;
+  taxTreatment: string | null;
+  priority: number;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  createdById: string | null;
+  approvedById: string | null;
+  approvedAt: string | null;
+  reason: string | null;
+  createdAt: string;
+}
+
+export interface PricingSnapshotFeeView {
+  id: string;
+  component: string;
+  feeBase: string;
+  baseAmountMinor: string;
+  valueType: string;
+  percentage: number | null;
+  fixedAmountMinor: string | null;
+  amountMinor: string;
+  currencyCode: string;
+  ruleId: string | null;
+  note: string | null;
+}
+
+export interface PricingSnapshotView {
+  id: string;
+  bookingId: string | null;
+  quoteSessionId: string | null;
+  vertical: string;
+  pricingBasis: string | null;
+  currencyCode: string;
+  calculationVersion: string;
+  source: string;
+  subtotalMinor: string;
+  customerFeeMinor: string;
+  customerTotalMinor: string;
+  platformFeeMinor: string;
+  supplierPayoutMinor: string;
+  totalMinor: string;
+  effectiveAt: string;
+  createdAt: string;
+  fees: PricingSnapshotFeeView[];
+}
+
+export interface BookingProfitabilityView {
+  id: string;
+  bookingId: string;
+  vertical: string;
+  currencyCode: string;
+  status: string;
+  platformRevenueMinor: string;
+  directCostMinor: string;
+  contributionMinor: string;
+  contributionMarginBp: number;
+  grossBookingValueMinor: string;
+  customerFeeMinor: string;
+  supplierCommissionMinor: string;
+  operatorServiceFeeMinor: string;
+  pdiRevenueMinor: string;
+  mobilisationRevenueMinor: string;
+  miningPremiumMinor: string;
+  supplierPayoutMinor: string;
+  operatorPayoutMinor: string;
+  lowbedPayoutMinor: string;
+  pdiTechnicianCostMinor: string;
+  paymentGatewayCostMinor: string;
+  insuranceCostMinor: string;
+  breakdownReserveMinor: string;
+  refundExposureMinor: string;
+  otherDirectCostMinor: string;
+  thresholdBp: number;
+  missingInputsJson: string[] | null;
+  calculatedAt: string;
+  booking?: { id: string; reference: string; status: string; startAt: string; endAt: string } | null;
+}
+
+export interface CostAllocationView {
+  id: string;
+  bookingId: string;
+  vertical: string;
+  costCategory: string;
+  state: string;
+  amountMinor: string;
+  currencyCode: string;
+  providerReference: string | null;
+  accountingPeriod: string | null;
+  createdById: string | null;
+  approvedById: string | null;
+  createdAt: string;
+}
+
+export interface BookingProfitabilityDetail {
+  profitability: BookingProfitabilityView;
+  pricingSnapshot: PricingSnapshotView | null;
+  costAllocations: CostAllocationView[];
+}
+
+export interface PayablesView {
+  currencyCode: string;
+  generatedAt: string;
+  byPayee: { payeeType: string; status: string; count: number; amountMinor: string }[];
+  outstandingLiabilities: { payeeType: string; status: string; count: number; amountMinor: string }[];
+  outstandingTotalMinor: string;
+  refundLiabilities: { status: string; count: number; amountMinor: string }[];
+  taxLiabilities: { taxType: string; name: string; rateBp: number; nature: string }[];
+  note: string;
+}
+
+export interface FinanceSettlementsView {
+  currencyCode: string;
+  generatedAt: string;
+  items: {
+    id: string;
+    externalReference: string | null;
+    internalReference: string | null;
+    amountMinor: string;
+    status: string;
+    exceptionType: string | null;
+    sourceType: string;
+    ageingBucket: string | null;
+    assignedToUserId: string | null;
+    ageDays: number;
+    resolutionReason: string | null;
+    resolvedAt: string | null;
+    ledgerTransactionId: string | null;
+  }[];
+  note: string;
+}
+
+export interface FinanceRefundsView {
+  currencyCode: string;
+  generatedAt: string;
+  refunds: { id: string; bookingId: string; amountMinor: string; status: string; reason: string | null; providerRef: string | null; createdAt: string }[];
+  disputes: { id: string; bookingId: string; category: string; description: string; status: string; resolution: string | null; createdAt: string }[];
+}
+
+export interface CashflowForecastView {
+  currencyCode: string;
+  generatedAt: string;
+  nature: "ESTIMATE";
+  confidence: string;
+  forecast: Record<string, string>;
+  buckets: Record<string, string>;
+  note: string;
+}
+
+export interface ProfitabilityByDimensionView {
+  dimension: string;
+  generatedAt: string;
+  items: {
+    key: string;
+    bookingCount: number;
+    gmvMinor: string;
+    platformRevenueMinor: string;
+    directCostMinor: string;
+    contributionMinor: string;
+    contributionMarginBp: number;
+  }[];
+}
+
 export interface AdminCompliance {
   suppliers: {
     count: number;
@@ -2357,6 +2562,110 @@ export const api = {
       auth: true,
       body: { reason },
     }),
+
+  // --- Financial control centre (audit-remediation §5–§9, §18) -------------
+  financeOverview: (params: { from?: string; to?: string; currencyCode?: string } = {}) =>
+    request<FinanceOverview>(`/v1/admin/finance/overview${toQuery(params)}`, { auth: true }),
+
+  financeRevenue: (params: { from?: string; to?: string; currencyCode?: string } = {}) =>
+    request<{ currencyCode: string; generatedAt: string; metrics: Record<string, string | number>; definitions: FinanceMetricDefinition[] }>(
+      `/v1/admin/finance/revenue${toQuery(params)}`,
+      { auth: true },
+    ),
+
+  financeBookings: (params: { status?: string; vertical?: string; limit?: number } = {}) =>
+    request<{ items: BookingProfitabilityView[] }>(`/v1/admin/finance/bookings${toQuery(params)}`, { auth: true }),
+
+  financeBookingProfitability: (id: string) =>
+    request<BookingProfitabilityDetail>(`/v1/admin/finance/bookings/${id}/profitability`, { auth: true }),
+
+  financeRecalculateProfitability: (id: string, thresholdBp?: number) =>
+    request<BookingProfitabilityView>(`/v1/admin/finance/bookings/${id}/profitability/recalculate`, {
+      method: "POST",
+      auth: true,
+      body: { thresholdBp, recalculate: true },
+    }),
+
+  financeApproveProfitabilityException: (id: string, reason: string) =>
+    request<BookingProfitabilityView>(`/v1/admin/finance/bookings/${id}/profitability/exception`, {
+      method: "POST",
+      auth: true,
+      body: { reason },
+    }),
+
+  financeCosts: (params: { bookingId?: string; costCategory?: string; state?: string } = {}) =>
+    request<{ items: CostAllocationView[] }>(`/v1/admin/finance/costs${toQuery(params)}`, { auth: true }),
+
+  financeCreateCost: (input: {
+    bookingId: string;
+    costCategory: string;
+    amountMinor: string;
+    currencyCode: string;
+    state?: string;
+    providerReference?: string | null;
+    accountingPeriod?: string | null;
+  }) => request<CostAllocationView>("/v1/admin/finance/costs", { method: "POST", auth: true, body: input }),
+
+  financeApproveCost: (id: string) =>
+    request<CostAllocationView>(`/v1/admin/finance/costs/${id}/approve`, { method: "POST", auth: true, body: {} }),
+
+  financePayables: (params: { from?: string; to?: string; currencyCode?: string } = {}) =>
+    request<PayablesView>(`/v1/admin/finance/payables${toQuery(params)}`, { auth: true }),
+
+  financeSettlements: (params: { from?: string; to?: string; currencyCode?: string } = {}) =>
+    request<FinanceSettlementsView>(`/v1/admin/finance/settlements${toQuery(params)}`, { auth: true }),
+
+  financeReconciliation: (params: { from?: string; to?: string; currencyCode?: string } = {}) =>
+    request<FinanceSettlementsView>(`/v1/admin/finance/reconciliation${toQuery(params)}`, { auth: true }),
+
+  financeRefunds: (params: { from?: string; to?: string; currencyCode?: string } = {}) =>
+    request<{ currencyCode: string; generatedAt: string; refunds: FinanceRefundsView["refunds"] }>(
+      `/v1/admin/finance/refunds${toQuery(params)}`,
+      { auth: true },
+    ),
+
+  financeDisputes: (params: { from?: string; to?: string; currencyCode?: string } = {}) =>
+    request<{ currencyCode: string; generatedAt: string; disputes: FinanceRefundsView["disputes"] }>(
+      `/v1/admin/finance/disputes${toQuery(params)}`,
+      { auth: true },
+    ),
+
+  financeCashflow: (params: { from?: string; to?: string; currencyCode?: string } = {}) =>
+    request<CashflowForecastView>(`/v1/admin/finance/cashflow${toQuery(params)}`, { auth: true }),
+
+  financeReports: (params: { dimension?: string; from?: string; to?: string; currencyCode?: string } = {}) =>
+    request<ProfitabilityByDimensionView>(`/v1/admin/finance/reports${toQuery(params)}`, { auth: true }),
+
+  pricingRules: (params: { status?: string; vertical?: string } = {}) =>
+    request<{ items: PricingRuleView[] }>(`/v1/admin/pricing-rules${toQuery(params)}`, { auth: true }),
+
+  createPricingRule: (input: {
+    name: string;
+    currencyCode: string;
+    vertical?: string | null;
+    pricingBasis?: string | null;
+    customerConvenienceFeePct?: number | null;
+    supplierCommissionPct?: number | null;
+    operatorServiceChargePct?: number | null;
+    pdiChargeMinor?: string | null;
+    mobilisationChargePct?: number | null;
+    miningPremiumPct?: number | null;
+    minPlatformFeeMinor?: string | null;
+    maxPlatformFeeMinor?: string | null;
+    priority?: number;
+    effectiveFrom: string;
+    effectiveTo?: string | null;
+    reason?: string | null;
+  }) => request<PricingRuleView>("/v1/admin/pricing-rules", { method: "POST", auth: true, body: input }),
+
+  submitPricingRule: (id: string) =>
+    request<PricingRuleView>(`/v1/admin/pricing-rules/${id}/submit`, { method: "POST", auth: true, body: {} }),
+
+  approvePricingRule: (id: string, reason?: string) =>
+    request<PricingRuleView>(`/v1/admin/pricing-rules/${id}/approve`, { method: "POST", auth: true, body: { reason } }),
+
+  retirePricingRule: (id: string, reason: string) =>
+    request<PricingRuleView>(`/v1/admin/pricing-rules/${id}/retire`, { method: "POST", auth: true, body: { reason } }),
 
   // --- Mining vertical (mining expansion §4–§18) ---------------------------
   // All mining endpoints live under `/v1/mining` and are permission-gated. The

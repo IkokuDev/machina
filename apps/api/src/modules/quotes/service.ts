@@ -8,6 +8,7 @@ import { technicianEligibility } from "../../lib/technician-eligibility.js";
 import { roundKm, roadDistanceKm } from "../../lib/geo/index.js";
 import { distanceZoneForCity } from "../locations/service.js";
 import { computeQuote, type PricingInput, type PricingResult } from "../pricing/engine.js";
+import { assertMachineBookable } from "../finance/operations.js";
 
 /**
  * Five-step configurator service (brief §5.1, Phase 4). A quote is recomputed on
@@ -335,6 +336,11 @@ export async function createHold(
   const ctx = await resolvePricingContext(app, quote);
   if (ctx.issues.length > 0) throw conflict("This configuration is not yet bookable", { issues: ctx.issues });
   if (!ctx.machineId || !ctx.startAt || !ctx.endAt) throw badRequest("Machine and dates are required to hold");
+
+  // Machine lifecycle guard (audit-remediation §14): a machine under
+  // maintenance, damaged, suspended, unverified or retired must never be
+  // booked, regardless of the availability calendar.
+  await assertMachineBookable(app, ctx.machineId);
 
   const policy = await resolvePolicy(app, quote.cityId);
   const defaultMinutes = typeof policy.values.BOOKING_HOLD_MINUTES === "number" ? (policy.values.BOOKING_HOLD_MINUTES as number) : 45;

@@ -499,6 +499,12 @@ model Machine {
   availableForMining       Boolean          @default(false)
   /// Free-text operating constraints (site restrictions, wet/dry season notes).
   miningNotes              String?
+  // Machine-lifecycle tracking (audit remediation §14). All optional so every
+  // existing listing is unaffected.
+  hourMeterReading         Decimal?             @db.Decimal(14, 2)
+  insuranceExpiresAt       DateTime?
+  authorityToRentRef       String?
+  ownershipVerifiedAt      DateTime?
   publishedAt        DateTime?
   createdAt          DateTime             @default(now())
   updatedAt          DateTime             @updatedAt
@@ -1402,6 +1408,10 @@ model PDIOrder {
   bookingId           String
   technicianProfileId String?
   status              PdiStatus @default(SCHEDULED)
+  // Which point in the machine lifecycle this inspection represents (audit
+  // remediation §16). Defaulted so every existing PDI order keeps its meaning.
+  eventType           PdiEventType @default(INITIAL_SUPPLIER_VERIFICATION)
+  machineId           String?
   scheduledAt         DateTime?
   startedAt           DateTime?
   completedAt         DateTime?
@@ -1409,6 +1419,13 @@ model PDIOrder {
   resultJson          Json?
   waiverReason        String?
   approvedById        String?
+  // Evidence metadata (timestamp/GPS/hash/acknowledgement) — no object bytes
+  // are stored here; the hash + asset reference point at the storage layer.
+  evidenceHash        String?
+  gpsLatitude         Decimal?  @db.Decimal(9, 6)
+  gpsLongitude        Decimal?  @db.Decimal(9, 6)
+  acknowledgedById    String?
+  acknowledgedAt      DateTime?
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 
@@ -1418,6 +1435,7 @@ model PDIOrder {
 
   @@index([bookingId])
   @@index([status])
+  @@index([eventType])
   @@map("pdi_order")
 }
 
@@ -1494,12 +1512,24 @@ model BreakdownIncident {
   evidenceJson   Json?
   resolvedById   String?
   resolvedAt     DateTime?
+  // Audit-remediation additions (nullable/defaulted — existing rows unaffected).
+  // A structured severity + responsible party + cost/insurance columns so an
+  // incident can carry a financial impact without inventing a second table.
+  severity       String?        @default("MEDIUM")
+  responsibleParty String?
+  costEstimateMinor BigInt?
+  insuranceClaimRef String?
+  resolutionDeadline DateTime?
+  notificationJson Json?
+  machineId      String?
+  mineSiteId     String?
   createdAt      DateTime       @default(now())
 
   booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
 
   @@index([bookingId])
   @@index([status])
+  @@index([severity, status])
   @@map("breakdown_incident")
 }
 
@@ -1539,6 +1569,10 @@ model PaymentIntent {
   status           PaymentStatus @default(INITIATED)
   authorizationUrl String?
   metadataJson     Json?
+  /// Where the money legally sits while it is held (audit remediation §11).
+  /// Defaults to PAYMENT_PENDING — the app never implies regulated custody it
+  /// has not been configured for.
+  custodyStatus    FundsCustodyStatus @default(PAYMENT_PENDING)
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
 
@@ -1583,6 +1617,11 @@ model Payout {
   currencyCode      String
   status            PayoutStatus     @default(PENDING)
   reference         String?
+  /// Retry + failure bookkeeping (audit remediation §12). Nullable/defaulted so
+  /// existing payout rows are unchanged.
+  retryCount        Int              @default(0)
+  failureReason     String?
+  holdReason        String?
   /// Who asked for the release (dual control, Workstream F).
   requestedById     String?
   approvedById      String?
@@ -1809,7 +1848,17 @@ enum DocumentReviewStatus {
 enum MachineListingStatus {
   DRAFT
   PENDING_VERIFICATION
+  /// Lifecycle states added by the audit-remediation phase. Additive: the value
+  /// set only grows, so every existing listing keeps its current status. Only
+  /// PUBLISHED is bookable, so these new states also block new bookings.
+  PENDING_INSPECTION
   PUBLISHED
+  RESERVED
+  DISPATCHED
+  DEPLOYED
+  MAINTENANCE_REQUIRED
+  UNDER_REPAIR
+  DAMAGED
   SUSPENDED
   RETIRED
 }
@@ -2019,6 +2068,14 @@ enum PdiStatus {
   WAIVED
 }
 
+/// Where in the machine lifecycle an inspection sits (audit remediation §16).
+enum PdiEventType {
+  INITIAL_SUPPLIER_VERIFICATION
+  PRE_DISPATCH
+  ON_SITE_HANDOVER
+  RETURN_INSPECTION
+}
+
 enum DailyStatus {
   ACTIVE_WORK
   CLIENT_STANDBY
@@ -2078,6 +2135,11 @@ enum PayoutStatus {
   APPROVED
   PAID
   FAILED
+  /// Additive (audit remediation): a failed payout can be retried, and a
+  /// settlement that the provider never completed is surfaced distinctly so it
+  /// is not mistaken for "paid".
+  RETRY_PENDING
+  FAILED_SETTLEMENT
   CANCELLED
 }
 
@@ -2833,6 +2895,10 @@ model MiningProductionRecord {
   workArea       String?
   notes          String?
   recordedById   String
+  /// Production verification (audit remediation §15): a supervisor may verify a
+  /// production record; unverified records are reported as pending.
+  verifiedById   String?
+  verifiedAt     DateTime?
   createdAt      DateTime       @default(now())
 
   shiftLog MiningShiftLog? @relation(fields: [shiftLogId], references: [id])
@@ -2964,4 +3030,497 @@ model OperatorMiningExperience {
 
   @@index([operatorProfileId])
   @@map("operator_mining_experience")
+}
+
+// ===========================================================================
+// Financial control centre (audit remediation — Phase A).
+//
+// Additive only. Nothing here changes an existing table's meaning; new models
+// use plain scalar foreign keys (no relation) so no existing query, include or
+// seed is affected. Money is integer minor units (kobo). These are operational
+// financial records — NOT a regulated escrow, bank or safeguarded client-money
+// account. See `FundsCustodyPolicy` for the explicit custody disclaimer.
+// ===========================================================================
+
+enum PricingRuleStatus {
+  DRAFT
+  PENDING_APPROVAL
+  ACTIVE
+  RETIRED
+}
+
+/// General fee-basis vocabulary for the pricing engine (construction + mining).
+/// Mirrors the mining bases so a single engine can serve both verticals.
+enum PricingBasis {
+  HOURLY
+  DAILY
+  PER_SHIFT
+  WEEKLY
+  PROJECT
+  STANDBY
+  OUTPUT_LINKED
+}
+
+/// The independently-calculated components of a fee schedule. Each is charged
+/// against its own, explicitly recorded fee base so a component can never be
+/// silently double-charged.
+enum PricingFeeComponent {
+  CUSTOMER_CONVENIENCE_FEE
+  SUPPLIER_COMMISSION
+  OPERATOR_SERVICE_CHARGE
+  PDI_CHARGE
+  MOBILISATION_CHARGE
+  MINING_PREMIUM
+  PLATFORM_MIN_FEE
+  PLATFORM_MAX_FEE
+}
+
+enum FeeValueType {
+  PERCENTAGE
+  FIXED
+}
+
+/// A versioned, effective-dated fee schedule. The engine selects the most
+/// specific ACTIVE rule for a booking's (vertical, category, customer type,
+/// supplier type, basis); with no active rule it falls back to the legacy
+/// PolicySet defaults so existing quotes/bookings are unaffected.
+model PricingRule {
+  id                  String            @id @default(cuid())
+  name                String
+  status              PricingRuleStatus @default(DRAFT)
+  vertical            OperatingVertical?
+  equipmentCategoryId String?
+  customerType        String?
+  supplierType        String?
+  pricingBasis        PricingBasis?
+  currencyCode        String            @default("NGN")
+
+  // Fee components. Percentage fields are whole-number percent (4 = 4%).
+  customerConvenienceFeePct Int?
+  supplierCommissionPct     Int?
+  operatorServiceChargePct  Int?
+  pdiChargeMinor            BigInt?
+  mobilisationChargePct     Int?
+  miningPremiumPct          Int?
+  minPlatformFeeMinor       BigInt?
+  maxPlatformFeeMinor       BigInt?
+
+  taxTreatment        String?
+  roundingMode        String            @default("HALF_UP")
+  priority            Int               @default(0)
+  effectiveFrom       DateTime
+  effectiveTo         DateTime?
+  createdById         String?
+  approvedById        String?
+  approvedAt          DateTime?
+  reason              String?
+  metadataJson        Json?
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  @@index([status, vertical, effectiveFrom])
+  @@index([equipmentCategoryId])
+  @@index([effectiveFrom, effectiveTo])
+  @@index([priority])
+  @@map("pricing_rule")
+}
+
+/// An immutable record of the exact priced inputs for a quote or booking. A
+/// later pricing-rule change must never alter a stored snapshot: reports and
+/// invoices read from here, not from live rules.
+model PricingSnapshot {
+  id                            String            @id @default(cuid())
+  quoteSessionId                String?
+  bookingId                     String?
+  vertical                      OperatingVertical @default(CONSTRUCTION)
+  pricingBasis                  PricingBasis?
+  currencyCode                  String
+  calculationVersion            String            @default("v1")
+  ruleIdsJson                   Json              @default("[]")
+  taxAssumptionsJson            Json?
+  supplierPayoutAssumptionsJson Json?
+  subtotalMinor                 BigInt
+  customerFeeMinor              BigInt            @default(0)
+  customerTotalMinor            BigInt
+  platformFeeMinor              BigInt            @default(0)
+  supplierPayoutMinor           BigInt            @default(0)
+  totalMinor                    BigInt
+  effectiveAt                   DateTime
+  source                        String            @default("SYSTEM")
+  actorUserId                   String?
+  createdAt                     DateTime          @default(now())
+
+  fees PricingSnapshotFee[]
+
+  @@index([bookingId])
+  @@index([quoteSessionId])
+  @@index([createdAt])
+  @@map("pricing_snapshot")
+}
+
+/// A single fee leg of a pricing snapshot, including the base it was charged on.
+model PricingSnapshotFee {
+  id                String              @id @default(cuid())
+  pricingSnapshotId String
+  component         PricingFeeComponent
+  /// Human-readable base the fee was charged on, e.g. "MACHINE_RENTAL_SUBTOTAL".
+  feeBase           String
+  baseAmountMinor   BigInt              @default(0)
+  valueType         FeeValueType
+  percentage        Int?
+  fixedAmountMinor  BigInt?
+  amountMinor       BigInt
+  currencyCode      String
+  ruleId            String?
+  note              String?
+  sortOrder         Int                 @default(0)
+
+  snapshot PricingSnapshot @relation(fields: [pricingSnapshotId], references: [id], onDelete: Cascade)
+
+  @@index([pricingSnapshotId])
+  @@map("pricing_snapshot_fee")
+}
+
+enum CostCategory {
+  SUPPLIER_PAYOUT
+  OPERATOR_PAYOUT
+  LOWBED_PAYOUT
+  PDI_COST
+  PAYMENT_PROVIDER_FEE
+  INSURANCE
+  BREAKDOWN_RESERVE
+  REFUND_EXPOSURE
+  FUEL
+  ACCOMMODATION_TRANSPORT
+  MOBILISATION
+  CUSTOMER_SERVICE_INCIDENT
+  OTHER_DIRECT_COST
+}
+
+/// Estimated → approved → invoiced → paid → reconciled (or disputed). A booking
+/// can carry several allocations across categories and states.
+enum CostRecordState {
+  ESTIMATED
+  APPROVED
+  INVOICED
+  PAID
+  RECONCILED
+  DISPUTED
+}
+
+model CostAllocation {
+  id                  String            @id @default(cuid())
+  bookingId           String
+  quoteSessionId      String?
+  vertical            OperatingVertical @default(CONSTRUCTION)
+  costCategory        CostCategory
+  state               CostRecordState   @default(ESTIMATED)
+  amountMinor         BigInt
+  currencyCode        String
+  taxTreatment        String?
+  supplierProfileId   String?
+  machineId           String?
+  operatorProfileId   String?
+  lowbedVehicleId     String?
+  technicianProfileId String?
+  projectId           String?
+  miningProjectId     String?
+  source              String            @default("SYSTEM")
+  providerReference   String?
+  accountingPeriod    String?
+  notes               String?
+  createdById         String?
+  approvedById        String?
+  approvedAt          DateTime?
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  @@index([bookingId])
+  @@index([costCategory, state])
+  @@index([accountingPeriod])
+  @@index([vertical, createdAt])
+  @@map("cost_allocation")
+}
+
+enum ProfitabilityStatus {
+  CALCULATED
+  INCOMPLETE_INPUTS
+  BELOW_THRESHOLD
+  APPROVED_EXCEPTION
+  RECALCULATED
+}
+
+/// A stored, traceable profitability result for one booking. Recomputation
+/// writes a new calculation version rather than editing financial history.
+model BookingProfitability {
+  id                        String              @id @default(cuid())
+  bookingId                 String              @unique
+  vertical                  OperatingVertical   @default(CONSTRUCTION)
+  currencyCode              String
+  status                    ProfitabilityStatus @default(CALCULATED)
+  pricingSnapshotId         String?
+
+  // Revenue components — platform revenue only. Supplier/held funds are never
+  // counted here.
+  customerFeeMinor          BigInt @default(0)
+  supplierCommissionMinor   BigInt @default(0)
+  operatorServiceFeeMinor   BigInt @default(0)
+  pdiRevenueMinor           BigInt @default(0)
+  mobilisationRevenueMinor  BigInt @default(0)
+  miningPremiumMinor        BigInt @default(0)
+  otherPlatformRevenueMinor BigInt @default(0)
+  platformRevenueMinor      BigInt @default(0)
+
+  // Direct cost components.
+  supplierPayoutMinor       BigInt @default(0)
+  operatorPayoutMinor       BigInt @default(0)
+  lowbedPayoutMinor         BigInt @default(0)
+  pdiTechnicianCostMinor    BigInt @default(0)
+  paymentGatewayCostMinor   BigInt @default(0)
+  notificationCostMinor     BigInt @default(0)
+  insuranceCostMinor        BigInt @default(0)
+  breakdownReserveMinor     BigInt @default(0)
+  refundExposureMinor       BigInt @default(0)
+  otherDirectCostMinor      BigInt @default(0)
+  directCostMinor           BigInt @default(0)
+
+  grossBookingValueMinor    BigInt @default(0)
+  contributionMinor         BigInt @default(0)
+  /// Contribution margin in basis points (10000 = 100%).
+  contributionMarginBp      Int    @default(0)
+  thresholdBp               Int?
+  missingInputsJson         Json?
+  reviewerUserId            String?
+  reviewReason              String?
+  approvedExceptionById     String?
+  approvedExceptionAt       DateTime?
+  calculatedAt              DateTime @default(now())
+  recalculatedAt            DateTime?
+  calculationVersion        String   @default("v1")
+
+  @@index([status])
+  @@index([vertical, status])
+  @@map("booking_profitability")
+}
+
+enum TaxType {
+  VAT
+  WITHHOLDING
+  OTHER
+}
+
+/// Effective-dated, configurable tax rules. Rates are *configured assumptions*
+/// (basis points), never hard-coded statutory truth. Requires professional
+/// review before production use.
+model TaxConfiguration {
+  id            String            @id @default(cuid())
+  taxType       TaxType
+  name          String
+  /// Rate in basis points (750 = 7.50%).
+  rateBp        Int
+  inclusive     Boolean           @default(false)
+  jurisdiction  String            @default("NG")
+  vertical      OperatingVertical?
+  currencyCode  String            @default("NGN")
+  effectiveFrom DateTime
+  effectiveTo   DateTime?
+  status        PricingRuleStatus @default(DRAFT)
+  createdById   String?
+  approvedById  String?
+  reason        String?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  @@index([taxType, status, effectiveFrom])
+  @@map("tax_configuration")
+}
+
+enum SettlementTrigger {
+  BOOKING_COMPLETED
+  PDI_PASSED
+  DISPATCH_READY
+  MANUAL
+}
+
+/// A configurable settlement schedule — replaces any hard-coded T+1 assumption.
+model SettlementScheduleRule {
+  id                String              @id @default(cuid())
+  name              String
+  vertical          OperatingVertical?
+  trigger           SettlementTrigger   @default(BOOKING_COMPLETED)
+  delayDays         Int                 @default(1)
+  holdbackPct       Int                 @default(0)
+  currencyCode      String              @default("NGN")
+  requiresPdiPassed Boolean             @default(true)
+  blockedByDispute  Boolean             @default(true)
+  status            PricingRuleStatus   @default(DRAFT)
+  createdById       String?
+  reason            String?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  @@index([status, vertical])
+  @@map("settlement_schedule_rule")
+}
+
+/// Append-only machine lifecycle trail: status changes, inspections, hour-meter
+/// readings, insurance and ownership verification.
+model MachineLifecycleEvent {
+  id               String                @id @default(cuid())
+  machineId        String
+  fromStatus       MachineListingStatus?
+  toStatus         MachineListingStatus
+  eventType        String
+  reason           String?
+  hourMeterReading Decimal?              @db.Decimal(14, 2)
+  metadataJson     Json?
+  actorUserId      String?
+  occurredAt       DateTime              @default(now())
+  createdAt        DateTime              @default(now())
+
+  @@index([machineId, occurredAt])
+  @@index([toStatus])
+  @@map("machine_lifecycle_event")
+}
+
+enum DamageAssessmentStatus {
+  REPORTED
+  UNDER_REVIEW
+  ASSESSED
+  DISPUTED
+  CLAIMED
+  RESOLVED
+}
+
+/// A structured damage assessment. It records evidence and an estimate; it never
+/// charges a customer or supplier on its own — a dispute/approval must decide.
+model DamageAssessment {
+  id                  String                 @id @default(cuid())
+  bookingId           String?
+  machineId           String
+  incidentId          String?
+  pdiOrderId          String?
+  classification      String                 @default("NEW_DAMAGE")
+  responsibleParty    String?
+  description         String
+  repairEstimateMinor BigInt?
+  insuranceClaimRef   String?
+  status              DamageAssessmentStatus @default(REPORTED)
+  disputeCaseId       String?
+  finalCostMinor      BigInt?
+  finalCostAllocation String?
+  evidenceJson        Json?
+  assessedById        String?
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  @@index([machineId, status])
+  @@index([bookingId])
+  @@map("damage_assessment")
+}
+
+enum ResourceRequirementType {
+  MACHINE
+  OPERATOR
+  LOWBED
+  PDI_TECHNICIAN
+  SAFETY_OFFICER
+  FUEL
+}
+
+enum ResourceRequirementState {
+  REQUIRED
+  OPTIONAL
+  CUSTOMER_PROVIDED
+  NOT_APPLICABLE
+}
+
+/// Declares, per booking, which resources are required. Not every booking needs
+/// every resource, so the state is explicit rather than assumed.
+model BookingResourceRequirement {
+  id           String                   @id @default(cuid())
+  bookingId    String
+  resourceType ResourceRequirementType
+  state        ResourceRequirementState @default(REQUIRED)
+  resourceId   String?
+  note         String?
+  createdAt    DateTime                 @default(now())
+
+  @@unique([bookingId, resourceType])
+  @@index([bookingId])
+  @@map("booking_resource_requirement")
+}
+
+enum MiningComplianceType {
+  ORGANISATION_VERIFICATION
+  MINERAL_TITLE
+  LICENCE
+  MINE_SITE_ASSESSMENT
+  SAFETY_PLAN
+  INSURANCE_POLICY
+  EQUIPMENT_SUITABILITY
+}
+
+enum MiningComplianceStatus {
+  PENDING
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  EXPIRED
+}
+
+/// Mining compliance/document review record. The platform records that a
+/// document was submitted/reviewed; it does NOT grant mineral rights, validate
+/// legal title or approve mining operations on a regulator's behalf.
+model MiningComplianceRecord {
+  id               String                 @id @default(cuid())
+  organisationId   String?
+  miningProjectId  String?
+  mineSiteId       String?
+  type             MiningComplianceType
+  title            String
+  status           MiningComplianceStatus @default(PENDING)
+  documentAssetId  String?
+  referenceNumber  String?
+  issuingAuthority String?
+  expiresAt        DateTime?
+  submittedById    String?
+  reviewedById     String?
+  reviewedAt       DateTime?
+  decisionReason   String?
+  notes            String?
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  @@index([type, status])
+  @@index([status, expiresAt])
+  @@index([organisationId])
+  @@map("mining_compliance_record")
+}
+
+enum FundsCustodyStatus {
+  PAYMENT_PENDING
+  GATEWAY_HELD
+  SAFEGUARDED_BY_PARTNER
+  ELIGIBLE_FOR_SETTLEMENT
+  DISPUTE_HOLD
+  SETTLED
+}
+
+/// Singleton row (id = "default") describing the funds-custody arrangement in
+/// force. An absent row means no regulated custody is live; the app must say so
+/// rather than imply escrow it does not have.
+model FundsCustodyPolicy {
+  id              String             @id @default("default")
+  custodyStatus   FundsCustodyStatus @default(PAYMENT_PENDING)
+  provider        String?
+  partnerName     String?
+  settlementTerms String?
+  configuredById  String?
+  notes           String?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  @@map("funds_custody_policy")
 }

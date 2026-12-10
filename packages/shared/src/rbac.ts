@@ -182,6 +182,18 @@ export const PERMISSIONS = [
   "finance:view",
   "finance:approve",
   "document:manage",
+  // Financial control centre (audit remediation). Colon-style to match the rest.
+  // Reading money is separated from configuring, moving and configuring tax.
+  "financial:read",
+  "pricing:read",
+  "pricing:manage",
+  "pricing:approve",
+  "profitability:read",
+  "payables:read",
+  "settlement:manage",
+  "tax:manage",
+  "cost:manage",
+  "funds:custody:manage",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -279,6 +291,7 @@ export const ORG_ROLE_PERMISSIONS: Record<OrganisationRole, Permission[]> = {
     "operations:record",
     "finance:view",
     "finance:approve",
+    "profitability:read",
     "document:manage",
     "audit:read",
     "mining:project",
@@ -328,7 +341,7 @@ export const ORG_ROLE_PERMISSIONS: Record<OrganisationRole, Permission[]> = {
     "change_order:request",
     "mining:operate",
   ],
-  FINANCE_REVIEWER: [...ORG_MEMBER_BASE, "finance:view", "audit:read"],
+  FINANCE_REVIEWER: [...ORG_MEMBER_BASE, "finance:view", "profitability:read", "audit:read"],
   READ_ONLY_STAKEHOLDER: [...ORG_MEMBER_BASE],
 };
 
@@ -418,6 +431,18 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "ledger:adjust",
     "reconciliation:view",
     "reconciliation:resolve",
+    // Financial control centre (audit remediation): finance owns pricing rules,
+    // profitability, payables, settlement and tax configuration.
+    "financial:read",
+    "pricing:read",
+    "pricing:manage",
+    "pricing:approve",
+    "profitability:read",
+    "payables:read",
+    "settlement:manage",
+    "tax:manage",
+    "cost:manage",
+    "funds:custody:manage",
     // Mining: finance reads mining financials & reconciliation.
     "mining:read",
   ],

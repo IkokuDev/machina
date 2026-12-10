@@ -6,6 +6,7 @@ import { bookingReference, secureToken } from "../../lib/reference.js";
 import { dispatchNotification, renderTemplate } from "../../lib/notifications.js";
 import { loadQuote, recomputeQuote, resolvePricingContext } from "../quotes/service.js";
 import type { PricingResult } from "../pricing/engine.js";
+import { recordBookingFinancials } from "../finance/service.js";
 import { TERMINAL_BOOKING_STATUSES, evaluateBookingControls } from "../../lib/pilot/index.js";
 import { getPilotConfigView, recordIntervention } from "../pilot/service.js";
 import type { CreateBookingInput } from "./schemas.js";
@@ -160,6 +161,30 @@ export async function createBookingFromQuote(app: FastifyInstance, auth: AuthCon
     data: { quoteSessionId: null, bookingId: booking.id },
   });
   await app.prisma.quoteSession.update({ where: { id: quote.id }, data: { status: "CONVERTED" } });
+
+  // --- Immutable financial record (audit remediation §6–§8) -----------------
+  // Stamp a first-class, immutable PricingSnapshot plus the booking's
+  // contribution calculation. Both writes are additive: the booking response is
+  // unchanged and a later pricing-rule change never rewrites this snapshot.
+  await recordBookingFinancials(app, {
+    bookingId: booking.id,
+    quoteSessionId: quote.id,
+    actorUserId: auth.userId,
+    currencyCode: booking.currencyCode,
+    vertical: "CONSTRUCTION",
+    feePct: Number(pricing.meta.feePct ?? 0),
+    commissionPct: Number(pricing.meta.commissionPct ?? 0),
+    subtotalMinor: pricing.subtotalMinor,
+    customerFeeMinor: pricing.customerFeeMinor,
+    customerTotalMinor: pricing.customerTotalMinor,
+    platformFeeMinor: pricing.platformFeeMinor,
+    supplierCommissionMinor: pricing.supplierCommissionMinor,
+    operatorServiceFeeMinor: pricing.operatorServiceFeeMinor,
+    supplierPayoutMinor: pricing.supplierPayoutMinor,
+    operatorPayoutMinor: pricing.operatorPayoutMinor,
+    lowbedPayoutMinor: pricing.lowbedPayoutMinor,
+    pdiTechnicianCostMinor: pricing.pdiPayoutMinor,
+  });
 
   // --- Participants (one confirmation demand per mandatory party) -----------
   const participants: Array<{ partyType: "SUPPLIER" | "OPERATOR" | "LOWBED" | "TECHNICIAN"; partyRefId: string; phoneE164: string | null; displayName: string }> = [];

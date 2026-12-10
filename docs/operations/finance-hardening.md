@@ -1,5 +1,9 @@
 # Finance Hardening
 
+> See also: [financial-control-centre.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/financial-control-centre.md)
+> — the pricing engine, immutable snapshots, booking profitability, cost
+> allocation and the admin financial control centre (audit-remediation Phase A).
+
 Workstream F. The controls that stop money moving on a single person's word and
 that prove the internal ledger still agrees with what the provider settled. Three
 parts: **dual control** on large releases, **amount bounds** on settled payments,
