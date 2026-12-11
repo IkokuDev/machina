@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 
 /**
@@ -81,6 +81,35 @@ function assertRefused(result: BootResult, reason: string) {
     result.stderr.includes(reason),
     `expected the refusal to name "${reason}"\n${result.stderr}`,
   );
+}
+
+const envEntryUrl = pathToFileURL(resolve(apiRoot, "src", "env.ts")).href;
+
+/**
+ * Boot `src/env.ts` in a child process and evaluate a non-secret expression over
+ * the resolved module (e.g. `m.env.API_PORT`). Used to assert how a hosted
+ * runtime value (`PORT`) is resolved without starting a real listener.
+ */
+function readEnv(overrides: Record<string, string | undefined>, expr: string): string {
+  const env: Record<string, string> = {
+    PATH: process.env.PATH ?? "",
+    HOME: process.env.HOME ?? "",
+    ...SAFE_PROD,
+  };
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) delete env[key];
+    else env[key] = value;
+  }
+  const script =
+    `import(${JSON.stringify(envEntryUrl)}).then((m) => { process.stdout.write(String(${expr})); })` +
+    `.catch((err) => { console.error(err); process.exit(2); });`;
+  const res = spawnSync(process.execPath, ["--import", "tsx", "--eval", script], {
+    cwd: apiRoot,
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(res.status, 0, `expected exit 0, got ${res.status}\n${res.stderr}`);
+  return (res.stdout ?? "").trim();
 }
 
 test("a fully-safe production profile boots cleanly (exit 0)", () => {
@@ -225,5 +254,116 @@ test("the production local-storage guard still stands (no silent fallback)", () 
   assertRefused(
     boot({ OBJECT_STORAGE_DRIVER: "local" }),
     "OBJECT_STORAGE_DRIVER must not be 'local' in production",
+  );
+});
+
+// --- Hosted runtime: port + bind address (§4) ------------------------------
+// A host (Render/Heroku/Railway/Fly/Cloud Run) injects PORT; the process must
+// honour it, fall back to the local default only when it is absent, and bind on
+// 0.0.0.0 so the platform router and health probe can reach it.
+
+test("a hosted PORT is honoured over API_PORT", () => {
+  assert.equal(readEnv({ PORT: "10000", API_PORT: "4000" }, "m.env.API_PORT"), "10000");
+});
+
+test("the local development port is used only when PORT is absent", () => {
+  assert.equal(readEnv({ PORT: undefined, API_PORT: undefined }, "m.env.API_PORT"), "4000");
+});
+
+test("the resolved port is exposed as a positive integer", () => {
+  const port = Number(readEnv({ PORT: "8080" }, "m.env.API_PORT"));
+  assert.ok(Number.isInteger(port) && port > 0, `expected a positive integer port, got ${port}`);
+});
+
+test("the API binds 0.0.0.0 by default so a hosted router can reach it", () => {
+  assert.equal(readEnv({}, "m.env.API_HOST"), "0.0.0.0");
+});
+
+// --- CORS exact-origin validation (§9) -------------------------------------
+
+test("a deployed CORS origin without a scheme is refused", () => {
+  assertRefused(
+    boot({ CORS_ORIGINS: "app.abuja.example" }),
+    "CORS_ORIGINS must contain exact origins",
+  );
+});
+
+test("a deployed CORS origin carrying a path is refused", () => {
+  assertRefused(
+    boot({ CORS_ORIGINS: "https://app.abuja.example/dashboard" }),
+    "CORS_ORIGINS must contain exact origins",
+  );
+});
+
+test("a deployed CORS origin with a trailing slash is accepted and canonicalised", () => {
+  // A trailing slash is harmless: it normalises to the bare origin.
+  const result = boot({ CORS_ORIGINS: "https://app.abuja.example/" });
+  assert.equal(result.code, 0, `expected exit 0, got ${result.code}\n${result.stderr}`);
+});
+
+// --- Storage driver credential requirements (§6) ---------------------------
+
+test("S3 storage without a bucket is refused", () => {
+  assertRefused(
+    boot({ OBJECT_STORAGE_DRIVER: "s3", S3_BUCKET: undefined }),
+    "S3_BUCKET is required when OBJECT_STORAGE_DRIVER=s3",
+  );
+});
+
+test("local storage requires no AWS credentials", () => {
+  const result = boot({
+    NODE_ENV: "development",
+    APP_ENV: "local",
+    OBJECT_STORAGE_DRIVER: "local",
+    S3_BUCKET: undefined,
+    S3_ACCESS_KEY_ID: undefined,
+    S3_SECRET_ACCESS_KEY: undefined,
+  });
+  assert.equal(result.code, 0, `expected exit 0, got ${result.code}\n${result.stderr}`);
+  assert.doesNotMatch(result.stderr, /S3_BUCKET is required/);
+});
+
+test("S3 without static keys is a warning (ambient instance-role credentials), not fatal", () => {
+  const result = boot({
+    OBJECT_STORAGE_DRIVER: "s3",
+    S3_ACCESS_KEY_ID: undefined,
+    S3_SECRET_ACCESS_KEY: undefined,
+  });
+  assert.equal(result.code, 0, `expected exit 0, got ${result.code}\n${result.stderr}`);
+  assert.match(result.stderr, /relying on ambient \(instance-role\) credentials/);
+  assert.doesNotMatch(result.stderr, /refused to start/i);
+});
+
+test("an AWS S3 deployment with region=auto and no endpoint is warned, not fatal", () => {
+  const result = boot({ OBJECT_STORAGE_DRIVER: "s3", S3_ENDPOINT: undefined, S3_REGION: "auto" });
+  assert.equal(result.code, 0, `expected exit 0, got ${result.code}\n${result.stderr}`);
+  assert.match(result.stderr, /S3_REGION=auto with no S3_ENDPOINT/);
+});
+
+// --- Environment object-key prefix (§6) ------------------------------------
+
+test("a valid environment object-key prefix boots cleanly", () => {
+  const result = boot({ STORAGE_KEY_PREFIX: "production/" });
+  assert.equal(result.code, 0, `expected exit 0, got ${result.code}\n${result.stderr}`);
+});
+
+test("an object-key prefix that could traverse paths is refused", () => {
+  assertRefused(
+    boot({ STORAGE_KEY_PREFIX: "../production" }),
+    "STORAGE_KEY_PREFIX must be slash-separated segments",
+  );
+});
+
+test("an object-key prefix with an absolute (leading-slash) segment is refused", () => {
+  assertRefused(
+    boot({ STORAGE_KEY_PREFIX: "/production" }),
+    "STORAGE_KEY_PREFIX must be slash-separated segments",
+  );
+});
+
+test("an object-key prefix with an empty segment is refused", () => {
+  assertRefused(
+    boot({ STORAGE_KEY_PREFIX: "prod//eu" }),
+    "STORAGE_KEY_PREFIX must be slash-separated segments",
   );
 });

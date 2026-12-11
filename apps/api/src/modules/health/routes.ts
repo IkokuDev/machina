@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { env, isProduction } from "../../env.js";
+import { env, isPresentation, isProduction } from "../../env.js";
 import { checkStorage } from "../../lib/objectstore/index.js";
 import { getPaymentProvider } from "../../integrations/payments/index.js";
 import { getNotificationProvider } from "../../integrations/notifications/index.js";
@@ -7,6 +7,23 @@ import { getNotificationProvider } from "../../integrations/notifications/index.
 interface ComponentHealth {
   status: "up" | "down" | "degraded";
   detail?: string;
+}
+
+/**
+ * A safe, non-secret deployment-compatibility summary for the liveness probe.
+ * It intentionally carries only categories a deployer needs to confirm the
+ * right build and wiring (never URLs, keys, account ids, bucket names or full
+ * environment dumps). Anything an operator could use to fingerprint private
+ * infrastructure is left out.
+ */
+function deploymentSummary() {
+  return {
+    apiVersion: "v1",
+    storageDriver: isPresentation ? "synthetic" : env.OBJECT_STORAGE_DRIVER,
+    workerMode: env.JOBS_WORKER_ENABLED ? "embedded" : "external",
+    paymentsProvider: isProduction ? "live" : env.PAYMENTS_PROVIDER === "mock" ? "mock" : "live",
+    notificationsProvider: isProduction ? "live" : env.NOTIFICATIONS_PROVIDER,
+  };
 }
 
 /**
@@ -26,6 +43,7 @@ export async function healthRoutes(app: FastifyInstance) {
       commit: env.APP_COMMIT,
       builtAt: env.APP_BUILD_TIME ?? null,
       uptimeSeconds: Math.round(process.uptime()),
+      deployment: deploymentSummary(),
     }),
   );
 

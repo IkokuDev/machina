@@ -3,7 +3,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
-import { corsOrigins, env, isProduction, trustProxy } from "./env.js";
+import { corsOrigins, env, isAllowedOrigin, isProduction, trustProxy } from "./env.js";
 import { tracingPlugin } from "./plugins/tracing.js";
 import { prismaPlugin } from "./plugins/prisma.js";
 import { metricsPlugin } from "./plugins/metrics.js";
@@ -121,7 +121,20 @@ export async function buildApp(): Promise<FastifyInstance> {
   );
 
   await app.register(helmet, { contentSecurityPolicy: false });
-  await app.register(cors, { origin: corsOrigins, credentials: true });
+  // CORS: match the request Origin against the configured allow-list as exact
+  // origins (protocol + host + port), never a wildcard — so a credentialed,
+  // authenticated cross-origin request can only be answered for a configured
+  // web origin. An unknown origin gets no CORS headers (the browser blocks it),
+  // and a request with no Origin (same-origin, curl, server-to-server) passes
+  // through without an Access-Control-Allow-Origin header. Sharing the same
+  // `isAllowedOrigin` kernel the startup guard uses keeps config and behaviour
+  // in lockstep.
+  await app.register(cors, {
+    origin: (origin, callback) => {
+      callback(null, !origin || isAllowedOrigin(origin, corsOrigins));
+    },
+    credentials: true,
+  });
   // Opt-in rate limiting: only routes that declare a `rateLimit` config are limited.
   await app.register(rateLimit, { global: false });
 

@@ -35,8 +35,14 @@ async function main() {
   });
 
   try {
+    // Bind the host/port the environment resolved. In a hosted runtime the port
+    // comes from `PORT` (see env.ts); binding 0.0.0.0 keeps the platform's
+    // health probe and router reachable. No secrets are logged here.
     await app.listen({ host: env.API_HOST, port: env.API_PORT });
-    app.log.info(`API ready at ${env.API_PUBLIC_URL}`);
+    app.log.info(
+      { host: env.API_HOST, port: env.API_PORT, appEnv: env.APP_ENV, appMode: env.APP_MODE },
+      `API ready at ${env.API_PUBLIC_URL}`,
+    );
   } catch (err) {
     app.log.error({ err }, "failed to start server");
     process.exit(1);

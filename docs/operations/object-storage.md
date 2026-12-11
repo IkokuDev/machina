@@ -81,10 +81,52 @@ Access rules
 | `S3_ENDPOINT` | — | Custom endpoint (R2/MinIO); omit for AWS |
 | `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | — | Credentials; omit to use an instance role |
 | `S3_FORCE_PATH_STYLE` | `true` | `true` for R2/MinIO, `false` for AWS virtual-host style |
+| `STORAGE_KEY_PREFIX` | *(empty)* | Environment prefix for new object keys, e.g. `production/` |
 
 Guard rails: production refuses `OBJECT_STORAGE_DRIVER=local`; the driver is
-refused if `s3` and `S3_BUCKET` is missing; `STORAGE_SCANNER=none` warns in
-deployed profiles. See [environment-matrix.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/environment-matrix.md).
+refused if `s3` and `S3_BUCKET` is missing; a malformed `STORAGE_KEY_PREFIX`
+(path traversal, leading/empty slash) is refused at boot (all profiles);
+`STORAGE_SCANNER=none` warns in deployed profiles. See
+[environment-matrix.md](file:///home/Sarugami/Documents/ProjectX/docs/operations/environment-matrix.md).
+
+### Environment separation in one bucket
+
+`STORAGE_KEY_PREFIX` lets several environments share a single private bucket
+without collisions and makes an object's origin obvious from its key. Newly
+written objects are keyed `<prefix><category>/<uuid><ext>` — for example:
+
+```
+production/document/<uuid>.png     # KYC / supplier compliance documents
+production/photo/<uuid>.jpg        # machine photos
+production/video/<uuid>.mp4        # PDI evidence video
+```
+
+Existing keys are never rewritten, so the prefix can be added to a live
+deployment without touching stored objects. The prefix must be slash-separated
+segments of `[A-Za-z0-9][A-Za-z0-9._-]`; `.`/`..`/absolute segments are refused.
+
+## Readiness check
+
+`pnpm storage:check` runs the exact facade the upload route uses, so a pass
+means the configured driver really works — not merely that variables are set.
+It never prints secret values.
+
+```bash
+pnpm storage:check                        # read-only: config + bucket reachability
+pnpm storage:check --write-test-object    # also put → get → signed-URL → delete one disposable object
+```
+
+- **Read-only by default.** It classifies the driver, checks `S3_BUCKET` /
+  credentials, probes the bucket (`HeadBucket`) and verifies the scanner. It
+  writes nothing, so it is safe to point at a real bucket.
+- **`--write-test-object`** additionally writes *one* clearly-marked, disposable
+  1×1 PNG, reads it back, mints a signed URL (and proves expiry), confirms the
+  object is **not** anonymously reachable, then deletes it. It never uploads
+  real KYC data.
+- Exit code `0` = ready (warnings allowed), `1` = a blocking `FAIL` row.
+
+Run it against the deployed bucket from a machine with the same
+`OBJECT_STORAGE_DRIVER=s3` variables before trusting storage with real KYC.
 
 ## Health
 

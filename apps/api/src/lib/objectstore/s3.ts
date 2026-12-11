@@ -84,7 +84,9 @@ export class S3StorageProvider implements StorageProvider {
   async check(): Promise<StorageHealth> {
     try {
       await this.client.send(new HeadBucketCommand({ Bucket: bucket() }));
-      return { driver: this.driver, ok: true, detail: `bucket ${bucket()} (${env.S3_REGION})` };
+      // Deliberately omits the bucket name from the (publicly reachable) ready
+      // detail — region alone is not sensitive infrastructure detail.
+      return { driver: this.driver, ok: true, detail: `s3 bucket reachable (${env.S3_REGION})` };
     } catch (err) {
       return { driver: this.driver, ok: false, detail: (err as Error).message };
     }

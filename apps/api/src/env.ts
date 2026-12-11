@@ -1,6 +1,18 @@
 import { z } from "zod";
 
 /**
+ * Hosted runtimes (Render, Heroku, Railway, Fly, Cloud Run) inject the port the
+ * process must bind on as `PORT`. Prefer it over `API_PORT`; fall back to
+ * `API_PORT`, then the local development default (4000). A malformed value is
+ * ignored here and reported by the schema so the failure is explicit.
+ */
+const resolvedPort = (() => {
+  const raw = process.env.PORT ?? process.env.API_PORT;
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : 4000;
+})();
+
+/**
  * Environment contract. Fail fast at boot rather than discovering a missing
  * secret halfway through a payment flow.
  *
@@ -31,7 +43,8 @@ const envSchema = z.object({
   APP_BUILD_TIME: z.string().optional(),
 
   API_HOST: z.string().default("0.0.0.0"),
-  API_PORT: z.coerce.number().int().positive().default(4000),
+  // Resolved from `PORT` when a host injects it, else `API_PORT`, else 4000.
+  API_PORT: z.coerce.number().int().positive().default(resolvedPort),
   API_PUBLIC_URL: z.string().url().default("http://localhost:4000"),
   WEB_PUBLIC_URL: z.string().url().default("http://localhost:3000"),
   CORS_ORIGINS: z.string().default("http://localhost:3000"),
@@ -58,6 +71,13 @@ const envSchema = z.object({
   STORAGE_ALLOWED_MIME: z.string().optional(),
   /** Malware/file-type scanner: `signature` (built-in) or `none`. */
   STORAGE_SCANNER: z.enum(["signature", "none"]).default("signature"),
+  /**
+   * Optional object-key prefix that separates environments inside one bucket,
+   * e.g. `staging/` or `production/`. Applied to newly written objects only
+   * (`<prefix><category>/<uuid><ext>`); existing keys are unaffected. Keep it
+   * empty locally. Must be slash-separated safe segments.
+   */
+  STORAGE_KEY_PREFIX: z.string().default(""),
 
   // S3-compatible backend (used when OBJECT_STORAGE_DRIVER=s3).
   S3_BUCKET: z.string().optional(),
@@ -179,7 +199,15 @@ if (!parsed.success) {
   process.exit(1);
 }
 
-export const env = parsed.data;
+const resolved = parsed.data;
+// A hosted runtime (Render, Heroku, Railway, Fly, Cloud Run) injects the port
+// the process must serve on as `PORT`. It is authoritative whenever present, so
+// an `API_PORT` left in a dashboard or a local `.env` can never shadow it.
+if (process.env.PORT !== undefined) {
+  resolved.API_PORT = resolvedPort;
+}
+
+export const env = resolved;
 
 export const isProduction = env.APP_ENV === "production" || env.NODE_ENV === "production";
 export const isStaging = env.APP_ENV === "staging";
@@ -194,9 +222,49 @@ export const isDeployed = isProduction || isStaging;
  */
 export const isPresentation = env.APP_MODE === "presentation";
 
+/**
+ * Normalise a configured browser origin to its canonical `scheme://host[:port]`
+ * form, or return `null` when the value is not an exact origin (a path,
+ * query, fragment, wildcard or malformed URL). Kernel for both the startup
+ * guard and the runtime CORS decision, so config and behaviour cannot drift.
+ */
+export function normalizeOrigin(value: string): string | null {
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    // An origin has no path, query or fragment. `new URL("https://h/x")` gives
+    // pathname "/x"; only the bare origin is acceptable.
+    if (url.pathname !== "/" || url.search !== "" || url.hash !== "") return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True when `origin` is one of the configured allow-list entries, compared as
+ * exact origins (protocol + host + port). Never a wildcard, so credentialed
+ * authenticated requests cannot be answered with `*`.
+ */
+export function isAllowedOrigin(origin: string | undefined, allowed: string[]): boolean {
+  if (!origin) return false;
+  const target = normalizeOrigin(origin);
+  if (!target) return false;
+  return allowed.some((entry) => normalizeOrigin(entry) === target);
+}
+
 export const corsOrigins = env.CORS_ORIGINS.split(",")
   .map((o) => o.trim())
   .filter(Boolean);
+
+/**
+ * Object-key prefix (normalised to `env/…/` form or empty) applied to newly
+ * written objects. See `STORAGE_KEY_PREFIX`.
+ */
+export const storageKeyPrefix = (() => {
+  const raw = env.STORAGE_KEY_PREFIX.replace(/^\/+|\/+$/g, "");
+  return raw.length > 0 ? `${raw}/` : "";
+})();
 
 /**
  * Fastify `trustProxy` value. `true`/`false` map to booleans; anything else is
@@ -243,6 +311,32 @@ if (isProduction) {
   }
 }
 
+// CORS: every configured origin must be an *exact* origin (scheme://host[:port]).
+// A path, wildcard or bare hostname silently fails to match at runtime, so a
+// deployed misconfiguration is refused rather than shipping a broken allow-list.
+const invalidOrigins = corsOrigins.filter((o) => normalizeOrigin(o) === null);
+if (isDeployed && invalidOrigins.length > 0) {
+  fatal.push(
+    `CORS_ORIGINS must contain exact origins (scheme://host[:port]); invalid entries: ${invalidOrigins.join(", ")}`,
+  );
+}
+
+// Storage key prefix, when set, must be slash-separated safe segments so it can
+// never introduce path traversal (`.`, `..`, leading/empty separators) into an
+// object key. The segment rule mirrors the runtime validator in
+// lib/objectstore/local.ts, so config and enforcement cannot drift.
+const prefixSegments = env.STORAGE_KEY_PREFIX.replace(/\/+$/, "").split("/");
+const invalidStoragePrefix =
+  env.STORAGE_KEY_PREFIX.length > 0 &&
+  (env.STORAGE_KEY_PREFIX.startsWith("/") ||
+    env.STORAGE_KEY_PREFIX.includes("//") ||
+    prefixSegments.some((segment) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(segment)));
+if (invalidStoragePrefix) {
+  fatal.push(
+    "STORAGE_KEY_PREFIX must be slash-separated segments of [A-Za-z0-9][A-Za-z0-9._-] (e.g. production/)",
+  );
+}
+
 // Provider credentials: fatal when deployed, warning locally. In Presentation
 // Mode the live providers are ignored entirely (synthetic adapters are used),
 // so a missing credential is neither fatal nor relevant — never a boot blocker.
@@ -273,13 +367,21 @@ if (
 if (env.OBJECT_STORAGE_DRIVER === "s3" && !env.S3_BUCKET) {
   providerTarget.push("S3_BUCKET is required when OBJECT_STORAGE_DRIVER=s3");
 }
+if (env.OBJECT_STORAGE_DRIVER === "s3" && !env.S3_ENDPOINT && env.S3_REGION === "auto") {
+  // `auto` is a Cloudflare R2 sentinel; AWS S3 with no custom endpoint needs the
+  // bucket's real region or signing fails with a redirect/signature error.
+  warnings.push(
+    "S3_REGION=auto with no S3_ENDPOINT; set the bucket's AWS region (e.g. eu-west-1) for AWS S3",
+  );
+}
 if (
   env.OBJECT_STORAGE_DRIVER === "s3" &&
   (!env.S3_ACCESS_KEY_ID || !env.S3_SECRET_ACCESS_KEY)
 ) {
-  // Allowed when the runtime supplies credentials via an instance role; flagged
-  // so a misconfigured deployment is visible rather than silently anonymous.
-  providerTarget.push(
+  // Ambient (instance-role / task-role) credentials are a legitimate source, so
+  // this is a warning rather than a boot blocker. A host that provides none
+  // (e.g. Render) needs both values, so it is surfaced loudly in the log.
+  warnings.push(
     "S3_ACCESS_KEY_ID/S3_SECRET_ACCESS_KEY are unset; relying on ambient (instance-role) credentials",
   );
 }

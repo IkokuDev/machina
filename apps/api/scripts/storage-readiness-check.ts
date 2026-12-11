@@ -17,11 +17,16 @@
  *   - signed URL works and expires as expected;
  *   - scanner unavailable or disabled.
  *
- * It writes exactly one clearly-marked disposable object and deletes it again.
- * It never uploads real KYC data, and it never prints secret values.
+ * By default it is read-only: it checks configuration and reachability and
+ * stops, so it is always safe to run (including against a real bucket). The
+ * write/read/delete round trip — which writes exactly one clearly-marked
+ * disposable object and deletes it again — runs only when explicitly requested
+ * with `--write-test-object`. It never uploads real KYC data, and it never
+ * prints secret values.
  *
  * Usage (from the repo root):
- *   pnpm storage:check
+ *   pnpm storage:check                        # read-only config + reachability
+ *   pnpm storage:check --write-test-object    # also prove put/get/signed-url/delete
  *
  * Exit code 0 = ready; 1 = a blocking problem (surfaced as a FAIL row).
  */
@@ -35,7 +40,7 @@ const repoRoot = resolve(here, "../../..");
 config({ path: resolve(repoRoot, ".env") });
 config({ path: resolve(repoRoot, ".env.local") });
 
-const { env, isProduction, isStaging } = await import("../src/env.js");
+const { env, isProduction, isStaging, isPresentation } = await import("../src/env.js");
 const { getProvider, createSignedUrl } = await import("../src/lib/objectstore/index.js");
 const { newStorageKey, verifyLocalToken } = await import("../src/lib/objectstore/local.js");
 
@@ -98,7 +103,13 @@ async function main(): Promise<number> {
   console.log("\nChecks:");
 
   // --- Driver classification -------------------------------------------------
-  if (env.OBJECT_STORAGE_DRIVER === "local") {
+  if (isPresentation) {
+    record(
+      "driver",
+      "PASS",
+      "synthetic (presentation mode) — external object storage is disabled; no real KYC/evidence is stored",
+    );
+  } else if (env.OBJECT_STORAGE_DRIVER === "local") {
     record(
       "driver",
       deployed ? "FAIL" : "WARN",
@@ -139,6 +150,30 @@ async function main(): Promise<number> {
 
   // Without a reachable bucket there is nothing more to probe safely.
   if (!health.ok) return summarise();
+
+  // Presentation Mode never stores uploads (the synthetic provider discards the
+  // bytes and returns a fixed placeholder), so a put/get round trip and a real
+  // presigned URL do not apply — there is nothing to prove. Report and stop.
+  if (isPresentation) {
+    record(
+      "round-trip",
+      "INFO",
+      "skipped — presentation mode discards uploads; no object is stored or read back",
+    );
+    return summarise();
+  }
+
+  // Read-only by default: only an explicitly requested run writes a disposable
+  // object, so the check is safe to point at a real bucket.
+  const writeTest = process.argv.includes("--write-test-object");
+  if (!writeTest) {
+    record(
+      "round-trip",
+      "INFO",
+      "skipped — pass --write-test-object to write, read back and delete one disposable object",
+    );
+    return summarise();
+  }
 
   // --- Round trip (disposable object) ---------------------------------------
   const key = newStorageKey("readiness-test.png");

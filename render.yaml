@@ -1,0 +1,160 @@
+# ---------------------------------------------------------------------------
+# Render Blueprint — Groundline API (+ optional worker)
+#
+#   GitHub main -> Render (Fastify API) -> Neon (PostgreSQL) -> Amazon S3
+#
+# This file declares the *shape* of the deployment only. It contains NO
+# credentials: every secret uses `sync: false`, which makes Render prompt for
+# the value in the dashboard and keeps it out of Git. Values you still need to
+# create and enter privately are listed in docs/operations/deployment-runbook.md
+# (section "Provider credential matrix").
+#
+# The web app is deployed on Vercel, not here. Point Vercel's
+# NEXT_PUBLIC_API_URL at the `groundline-api` service URL below.
+#
+# Verified build/start commands (from package.json):
+#   build:  pnpm generate && pnpm --filter @abuja/api build
+#   start:  pnpm --filter @abuja/api start      (node dist/server.js — no watcher)
+#   worker: pnpm --filter @abuja/api start:worker
+# Render injects PORT; the API binds it (see apps/api/src/env.ts) on 0.0.0.0.
+# ---------------------------------------------------------------------------
+
+services:
+  # --- Production-style API (hosted) ----------------------------------------
+  - type: web
+    name: groundline-api
+    runtime: node
+    plan: starter
+    rootDir: .
+    autoDeploy: false
+    # `corepack enable` activates the pinned pnpm (packageManager in package.json).
+    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm generate && pnpm --filter @abuja/api build
+    startCommand: pnpm --filter @abuja/api start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_ENV
+        value: production
+      - key: APP_MODE
+        value: standard
+      - key: SERVICE_NAME
+        value: abuja-machinery-api
+      - key: API_HOST
+        value: 0.0.0.0
+      # The API process does not host the worker; the dedicated service below does.
+      - key: JOBS_WORKER_ENABLED
+        value: "false"
+      # Pin to the real proxy topology; Render sits in front of the service.
+      - key: TRUST_PROXY
+        value: "true"
+      - key: OBJECT_STORAGE_DRIVER
+        value: s3
+      # AWS S3 uses virtual-host addressing; set true only for R2/MinIO.
+      - key: S3_FORCE_PATH_STYLE
+        value: "false"
+      - key: GEO_PROVIDER
+        value: manual
+      - key: APP_VERSION
+        value: "0.1.0"
+      # --- Enter privately in the Render dashboard (never in Git) -----------
+      - key: DATABASE_URL          # Neon pooled connection string
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: API_PUBLIC_URL        # https://<service>.onrender.com
+        sync: false
+      - key: WEB_PUBLIC_URL        # the Vercel production URL
+        sync: false
+      - key: CORS_ORIGINS          # the Vercel origin, exact (scheme://host[:port])
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_REGION
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      # Enable live providers only when you have the credentials; while unset the
+      # API refuses to boot in production (fail-closed), so set these together.
+      - key: PAYMENTS_PROVIDER
+        sync: false
+      - key: PAYSTACK_SECRET_KEY
+        sync: false
+      - key: PAYSTACK_PUBLIC_KEY
+        sync: false
+      - key: PAYSTACK_WEBHOOK_SECRET
+        sync: false
+      - key: NOTIFICATIONS_PROVIDER
+        sync: false
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_WHATSAPP_FROM
+        sync: false
+      - key: TWILIO_SMS_FROM
+        sync: false
+      - key: GOOGLE_MAPS_API_KEY
+        sync: false
+      - key: METRICS_TOKEN
+        sync: false
+      - key: SMS_WEBHOOK_SECRET
+        sync: false
+
+  # --- Optional durable worker ----------------------------------------------
+  # Deploy this only when the worker is required (see the runbook). For a
+  # presentation/demo deployment you can delete this whole service and leave
+  # JOBS_WORKER_ENABLED=true on the API service to run the worker in-process.
+  # Note: Render's free instance type does not provide a continuously-running
+  # background worker; use a paid plan for a real worker service.
+  - type: worker
+    name: groundline-worker
+    runtime: node
+    plan: starter
+    rootDir: .
+    autoDeploy: false
+    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm generate && pnpm --filter @abuja/api build
+    startCommand: pnpm --filter @abuja/api start:worker
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_ENV
+        value: production
+      - key: APP_MODE
+        value: standard
+      - key: SERVICE_NAME
+        value: abuja-machinery-worker
+      - key: JOBS_WORKER_ENABLED
+        value: "true"
+      - key: OBJECT_STORAGE_DRIVER
+        value: s3
+      - key: S3_FORCE_PATH_STYLE
+        value: "false"
+      - key: GEO_PROVIDER
+        value: manual
+      - key: DATABASE_URL
+        sync: false
+      - key: API_PUBLIC_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_REGION
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: PAYMENTS_PROVIDER
+        sync: false
+      - key: PAYSTACK_SECRET_KEY
+        sync: false
+      - key: NOTIFICATIONS_PROVIDER
+        sync: false
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false

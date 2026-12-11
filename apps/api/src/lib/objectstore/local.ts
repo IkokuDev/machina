@@ -2,7 +2,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { access, constants, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { badRequest } from "@abuja/shared";
-import { env } from "../../env.js";
+import { env, storageKeyPrefix } from "../../env.js";
 import type { PutObjectInput, SignedUrlOptions, StorageHealth, StorageProvider } from "./types.js";
 
 /**
@@ -14,18 +14,40 @@ import type { PutObjectInput, SignedUrlOptions, StorageHealth, StorageProvider }
  */
 
 const TOKEN_CONTEXT = "abuja-storage-url";
+const MAX_KEY_LENGTH = 512;
+/** One path segment: starts with an alphanumeric and carries no separators. */
+const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 function uploadsRoot(): string {
   return path.resolve(process.cwd(), env.UPLOADS_DIR);
 }
 
-/** Reject path traversal — a storage key is always a single flat file name. */
+/**
+ * Validate a storage key. A key is a relative object path built from safe
+ * segments — it can never be absolute, contain traversal (`..`), a backslash,
+ * a NUL byte, an empty segment or a leading dot, so it cannot escape the
+ * uploads root or reach an unintended bucket. A flat single-segment key (the
+ * historical format) remains valid.
+ */
 export function safeStorageKey(storageKey: string): string {
-  const base = path.basename(storageKey);
-  if (base !== storageKey || base.length === 0 || base === "." || base === "..") {
+  if (
+    typeof storageKey !== "string" ||
+    storageKey.length === 0 ||
+    storageKey.length > MAX_KEY_LENGTH ||
+    storageKey.startsWith("/") ||
+    storageKey.includes("\\") ||
+    storageKey.includes("\0")
+  ) {
     throw badRequest("Invalid storage key");
   }
-  return base;
+  const segments = storageKey.split("/");
+  for (const segment of segments) {
+    // Rejects "", ".", ".." and any segment with an unexpected character.
+    if (!SAFE_SEGMENT.test(segment) || segment === "." || segment === "..") {
+      throw badRequest("Invalid storage key");
+    }
+  }
+  return storageKey;
 }
 
 function sign(storageKey: string, expiresAt: number, contentType: string): string {
@@ -67,8 +89,12 @@ export class LocalStorageProvider implements StorageProvider {
   readonly driver = "local" as const;
 
   async put(input: PutObjectInput): Promise<void> {
-    await mkdir(uploadsRoot(), { recursive: true });
-    await writeFile(path.join(uploadsRoot(), safeStorageKey(input.storageKey)), input.data);
+    // A key may be a nested object path (env-prefixed), so create its parent
+    // directory before writing. The key is validated first, so `join` cannot
+    // escape the uploads root.
+    const target = path.join(uploadsRoot(), safeStorageKey(input.storageKey));
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, input.data);
   }
 
   async get(storageKey: string): Promise<Buffer> {
@@ -98,4 +124,22 @@ export class LocalStorageProvider implements StorageProvider {
 export function newStorageKey(fileName: string): string {
   const ext = path.extname(fileName).slice(0, 12).replace(/[^.\w]/g, "").toLowerCase();
   return `${randomUUID()}${ext}`;
+}
+
+/**
+ * Build a storage key for a new object, applying the configured environment
+ * prefix and a category segment so one bucket can hold several environments and
+ * document classes without collisions:
+ *
+ *   <STORAGE_KEY_PREFIX><category>/<uuid><ext>
+ *   e.g. production/document/3f2b…-….pdf
+ *
+ * The prefix defaults to empty (flat keys, the historical format). `category`
+ * is the upload `kind` lower-cased; an empty category is omitted.
+ */
+export function buildStorageKey(fileName: string, category?: string): string {
+  const leaf = newStorageKey(fileName);
+  const categorySegment =
+    category && SAFE_SEGMENT.test(category.toLowerCase()) ? `${category.toLowerCase()}/` : "";
+  return `${storageKeyPrefix}${categorySegment}${leaf}`;
 }

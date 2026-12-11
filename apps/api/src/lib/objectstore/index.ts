@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { badRequest } from "@abuja/shared";
 import type { StorageDriver, SignedUrlOptions, StorageHealth, StorageProvider } from "./types.js";
-import { LocalStorageProvider, newStorageKey } from "./local.js";
+import { LocalStorageProvider, buildStorageKey } from "./local.js";
 import { S3StorageProvider } from "./s3.js";
 import { PresentationStorageProvider } from "./presentation.js";
 import { validateUpload } from "./validate.js";
@@ -63,7 +63,7 @@ export async function persistUpload(input: {
   // write reaches disk or a bucket.
   if (isPresentation) {
     return {
-      storageKey: newStorageKey(input.fileName),
+      storageKey: buildStorageKey(input.fileName, input.kind),
       sizeBytes: 0n,
       checksum: "demo",
       provider: "demo",
@@ -81,7 +81,7 @@ export async function persistUpload(input: {
     throw badRequest(`Upload rejected by the malware scanner: ${scan.detail ?? "infected"}`);
   }
 
-  const storageKey = newStorageKey(input.fileName);
+  const storageKey = buildStorageKey(input.fileName, input.kind);
   const provider = getProvider();
   await provider.put({ storageKey, data: buffer, contentType: mimeType });
 
