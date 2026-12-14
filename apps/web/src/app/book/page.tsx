@@ -541,7 +541,13 @@ export default function BookPage() {
                       tabIndex={0}
                       onKeyDown={(e) => { if (e.key === "Enter") { selectMachine(m.id); } }}
                     >
-                      <div className="machine-media" aria-hidden>🚧</div>
+                      <div className="machine-media" aria-hidden>
+  <img 
+    src="https://images.unsplash.com/photo-1541596107154-6386b1a1b7d9?w=144&h=144&fit=crop&crop=center" 
+    alt={m.title}
+    style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '8px' }}
+  />
+</div>
                       <div className="machine-body">
                         <div className="item-head">
                           <strong>{m.title}</strong>
